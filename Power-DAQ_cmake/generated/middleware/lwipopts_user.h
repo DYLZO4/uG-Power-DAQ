@@ -1,0 +1,56 @@
+/**
+  ******************************************************************************
+  * @file  lwipopts_user.h
+  * @brief User overrides for LwIP options
+  ******************************************************************************
+  * @attention
+  *
+  * Copyright (c) 2026 STMicroelectronics.
+  * All rights reserved.
+  *
+  * This software is licensed under terms that can be found in the mx_lwip_license.md file
+  * in the same directory as the generated code.
+  * If no mx_lwip_license.md file comes with this software, it is provided AS-IS.
+  *
+  ******************************************************************************
+  */
+
+#ifndef LWIPOPTS_USER_H
+#define LWIPOPTS_USER_H
+
+/*
+ * Define here any LwIP option that should override the defaults from lwipopts.h.
+ * This file is generated once as a configuration file and can then be customized.
+ */
+
+/* Example:
+#define MEM_SIZE 32768
+*/
+//Enable statistics collection in LwIP for debugging and performance analysis
+#define LWIP_STATS       1
+#define LWIP_STATS_DISPLAY 1
+#define ICMP_STATS       1
+#define IP_STATS         1
+#define LINK_STATS       1
+
+// Disable Checksum generation and checking in LwIP, since the hardware is doing it
+#define CHECKSUM_CHECK_ICMP    0
+#define CHECKSUM_GEN_ICMP      0
+#define CHECKSUM_CHECK_IP      0   // only if you confirm hardware IP checksum offload is on
+#define CHECKSUM_GEN_TCP       0   // when you get to TCP/MQTT later
+#define CHECKSUM_CHECK_TCP     0
+
+//Enable ARP queueing to allow multiple packets to be queued for transmission while waiting for ARP resolution
+#define ARP_QUEUEING 1
+
+#define PBUF_POOL_BUFSIZE 1536
+
+#define LWIP_MQTT 1
+
+#undef MEMP_NUM_TCPIP_MSG_INPKT
+#define MEMP_NUM_TCPIP_MSG_INPKT   24   // >= TCPIP_MBOX_SIZE
+
+#undef PBUF_POOL_SIZE
+#define PBUF_POOL_SIZE   32
+
+#endif /* LWIPOPTS_USER_H */

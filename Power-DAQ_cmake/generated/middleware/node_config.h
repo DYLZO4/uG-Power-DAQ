@@ -1,0 +1,38 @@
+#ifndef NODE_CONFIG_H
+#define NODE_CONFIG_H
+
+#include "lwip/ip4_addr.h"
+
+/* ---- Per-node identity ---- */
+#define NODE_ID           "node_01"
+
+/* ---- Per-node static network config ---- */
+#define NODE_IP_ADDR0      192
+#define NODE_IP_ADDR1      168
+#define NODE_IP_ADDR2      99
+#define NODE_IP_ADDR3      50
+
+#define NODE_NETMASK_ADDR0 255
+#define NODE_NETMASK_ADDR1 255
+#define NODE_NETMASK_ADDR2 255
+#define NODE_NETMASK_ADDR3 0
+
+#define NODE_GW_ADDR0      192
+#define NODE_GW_ADDR1      168
+#define NODE_GW_ADDR2      99
+#define NODE_GW_ADDR3      1
+
+/* ---- Broker (same for every node) ---- */
+#define BROKER_IP_ADDR0    192
+#define BROKER_IP_ADDR1    168
+#define BROKER_IP_ADDR2    99
+#define BROKER_IP_ADDR3    10
+#define BROKER_PORT        1883
+
+/* ---- Derived, don't touch ---- */
+#define MQTT_CLIENT_ID     "mqttc-" NODE_ID
+
+#define TOPIC_VOLTAGE      "microgrid/" NODE_ID "/voltage/phase_a"
+#define TOPIC_HEARTBEAT    "microgrid/" NODE_ID "/status/heartbeat"
+
+#endif /* NODE_CONFIG_H */
