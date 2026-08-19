@@ -639,7 +639,7 @@ void data_worker_thread(void *arg)
   hal_eth_tx_pkt_config_t tx_pkt_conf = {0};
   lwip_eth_interface_netif_context_t *p_netif_context;
 
-  tx_pkt_conf.attributes = HAL_ETH_TX_PKT_CTRL_CSUM | HAL_ETH_TX_PKT_CTRL_CRCPAD;
+  tx_pkt_conf.attributes = HAL_ETH_TX_PKT_CTRL_CSUM | HAL_ETH_TX_PKT_CTRL_CRCPAD | HAL_ETH_TX_PKT_CTRL_TIMESTAMP;
   tx_pkt_conf.crc_pad_ctrl = HAL_ETH_TX_PKT_CRC_PAD_INSERT;
   tx_pkt_conf.csum_ctrl = HAL_ETH_TX_PKT_CSUM_PAYLOAD_HEADER_INSERT;
 
@@ -744,6 +744,17 @@ hal_status_t tx_complete_cb(hal_eth_handle_t *p_eth, uint32_t channel,
   {
     if ((tx_pkt_data.status & HAL_ETH_TX_STATUS_LD) == HAL_ETH_TX_STATUS_LD)
     {
+
+      if ((tx_pkt_data.status & HAL_ETH_TX_STATUS_TTSS) != 0UL)
+      {
+        printf("TX TS captured: sec=%lu ns=%lu\r\n",
+               tx_pkt_data.timestamp_high, tx_pkt_data.timestamp_low);
+      }
+      else
+      {
+        printf("TX complete, TTSS not set (status=0x%08lX)\r\n", tx_pkt_data.status);
+      }
+      
       /* if it is the last buffer of full frame, free all the linked list of pbufs */
       if (tx_pkt_data.p_data != NULL)
       {
@@ -837,6 +848,12 @@ hal_status_t rx_complete_cb(hal_eth_handle_t *p_eth, uint32_t channel,
     /* provide the received frame to IP stack if last chunk */
     if (rx_pkt_data.status & HAL_ETH_RX_STATUS_LD)
     {
+      
+      if ((rx_pkt_data.status & HAL_ETH_RX_STATUS_TSA) != 0UL)
+      {
+        printf("RX TS captured: sec=%lu ns=%lu size=%lu\r\n",
+               rx_pkt_data.timestamp_high, rx_pkt_data.timestamp_low, rx_pkt_size);
+      }
 
       /* find netif from ETH IP instance, channel, VLAN */
       p_netif = get_netif_from_table(p_eth, channel, rx_pkt_data.vlan_tag_ids);

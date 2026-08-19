@@ -13,6 +13,9 @@ void ptp_core_init(void) //Implementation of PTP core initialization for STM32C5
     /* 2. Enable timestamping + select digital rollover (decimal ns) format */
     ETH1->MACTSCR |= ETH_MACTSCR_TSENA | ETH_MACTSCR_TSCTRLSSR;
 
+    /* Enable snapshot for ALL received packets (not just PTP event messages) */
+    ETH1->MACTSCR |= ETH_MACTSCR_TSENALL;
+
     /* 3. Program subsecond increment based on PTP clock (100 MHz -> 20 ns/tick) */
     ETH1->MACSSIR = (PTP_SSINC_NS << ETH_MACSSIR_SSINC_Pos);
 

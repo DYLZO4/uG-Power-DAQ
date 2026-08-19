@@ -523,6 +523,7 @@ extern "C" {
 /**
   * @}
   */
+#define HAL_ETH_TX_PKT_CTRL_TIMESTAMP    0x00000040UL   /* Request TX timestamp for this packet */
 
 /** @defgroup ETH_Bus_Burst_Length ETH system bus burst length
   * @{
@@ -1647,6 +1648,8 @@ typedef struct
                                                                 This parameter can be a combination
                                                                 of @ref ETH_Channel_Tx_Errors */
   void                              *p_data;               /*!< Specifies Application packet pointer */
+  uint32_t timestamp_low;    /* NEW: TX timestamp nanoseconds (desc0 write-back), valid if TTSS set in status */
+  uint32_t timestamp_high;   /* NEW: TX timestamp seconds (desc1 write-back), valid if TTSS set in status */
 } hal_eth_tx_cb_pkt_data_t;
 
 /**
@@ -1663,6 +1666,8 @@ typedef struct
   void                             *p_data;                /*!< Specifies Application packet pointer */
   uint32_t                          vlan_tag_ids;          /*!< ETH Reception VLAN Tag ID.
                                                                 This parameter can be a value from 0x0 to 0xFFFF */
+  uint32_t timestamp_low;    /* NEW: RX timestamp nanoseconds, valid if TSA set in status */
+  uint32_t timestamp_high;   /* NEW: RX timestamp seconds, valid if TSA set in status */
 } hal_eth_rx_cb_pkt_data_t;
 /**
   * @}
