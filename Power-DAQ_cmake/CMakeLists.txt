@@ -17,6 +17,7 @@ include(cmake/components.cmake)
 # Stubs to be able to add compiler flag overrides, e.g. -Os
 target_sources(${CMAKE_PROJECT_NAME} PRIVATE
   middleware/lwip/src/apps/mqtt/mqtt.c
+  generated/middleware/eth_ptp.c
 )
 
 target_include_directories(${CMAKE_PROJECT_NAME} PUBLIC

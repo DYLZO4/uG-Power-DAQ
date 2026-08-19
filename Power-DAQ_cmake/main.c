@@ -22,6 +22,7 @@
 #include "lwip/tcpip.h"
 #include "lwip/netif.h"
 #include "node_config.h"
+#include "eth_ptp.h"
 
 /* Private typedef -----------------------------------------------------------*/
 /* Private define ------------------------------------------------------------*/
@@ -62,7 +63,9 @@ int main(void)
     if (heth1 == NULL) {
         printf("Error initializing ETH1\n");
     }
-    
+
+    ptp_core_init(); // Initialize the PTP core
+
     mx_lwip_init(); // Initialize the LwIP stack with the ETH1 handle and link mode
     mx_phy_link_mode_t link_mode;
     mx_phy1_get_interface()->get_link_mode(&link_mode);
