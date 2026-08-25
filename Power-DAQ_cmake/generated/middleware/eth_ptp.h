@@ -4,5 +4,8 @@
 
 void ptp_core_init(void);
 void ptp_read_time(uint32_t *seconds, uint32_t *nanoseconds);
+void ptp_step_time(int64_t offset_ns);
+void ptp_set_addend(uint32_t addend);
+uint32_t ptp_get_nominal_addend(void);
 
 #endif

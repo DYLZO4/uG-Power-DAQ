@@ -18,6 +18,8 @@
 /* Includes ------------------------------------------------------------------*/
 #include "eth_interface_freertos.h"
 #include "lwip/netifapi.h"
+#include "generated/middleware/ptp_protocol.h"
+#include "generated/middleware/ptp_slave.h"
 
 #include "stm32_hal.h"
 #include "mx_lwip.h"
@@ -28,6 +30,7 @@
 #include "semphr.h"
 
 #include "string.h"
+
 /* Private defines -----------------------------------------------------------*/
 
 /**
@@ -46,6 +49,7 @@
 #define ALIGN_DESC_MEM(p_mem_start, align) (void*)((uint32_t)(p_mem_start)\
                                                    + (align) - ((uint32_t)(p_mem_start) % (align)))
 
+
 /* Private typedef -----------------------------------------------------------*/
 
 /**
@@ -55,7 +59,8 @@ typedef enum
 {
   ERR_MSG,           /**< Error message. */
   DATA_HW_EVENT,     /**< Hardware data event (incoming RX). */
-  MW_OUTPUT_BUFFER   /**< Middleware output buffer to be transmitted. */
+  MW_OUTPUT_BUFFER,  /**< Middleware output buffer to be transmitted. */
+  PTP_SEND_DELAY_REQ   /* */
 } data_worker_msg_type_t;
 
 /**
@@ -81,6 +86,7 @@ typedef struct
   mx_phy_link_mode_t phy_mode_current;           /**< Current PHY link mode (speed, duplex, status). */
   struct netif *netifs[MX_LWIP_MAX_INTERFACE_NB];/**< Array of pointers to associated LwIP network interfaces. */
 } phy_state_t;
+
 
 /* Private variables ---------------------------------------------------------*/
 /**
@@ -157,7 +163,6 @@ static volatile BaseType_t RunDataWorkerThread = pdTRUE;
   * @brief Flag to control the running state of the link monitor thread.
   */
 static volatile BaseType_t RunLinkMonitorThread = pdTRUE;
-
 
 /* Private function prototypes -----------------------------------------------*/
 /**
@@ -288,8 +293,6 @@ static void rx_allocate_cb(hal_eth_handle_t *p_eth, uint32_t channel,
                            uint32_t rx_buf_size, void **p_rx_buffer,
                            void **p_app_context);
 /* Private Functions Definitions ---------------------------------------------*/
-
-
 static err_t netif_context_add_to_table(lwip_eth_interface_netif_context_t *p_netif_context)
 {
   err_t status = ERR_OK;
@@ -689,6 +692,10 @@ void data_worker_thread(void *arg)
         } while (hal_status == HAL_BUSY);
 
       }
+      else if (message.type == PTP_SEND_DELAY_REQ)
+      {
+        ptp_send_delay_req();
+      }
       else
       {
         /* other message type ? */
@@ -755,6 +762,34 @@ hal_status_t tx_complete_cb(hal_eth_handle_t *p_eth, uint32_t channel,
         printf("TX complete, TTSS not set (status=0x%08lX)\r\n", tx_pkt_data.status);
       }
       
+      if ((tx_pkt_data.status & HAL_ETH_TX_STATUS_TTSS) != 0UL)
+      {
+        printf("TX TS captured: sec=%lu ns=%lu\r\n",
+              tx_pkt_data.timestamp_high, tx_pkt_data.timestamp_low);
+
+        /* Check if this completed TX was our Delay_Req, so we can capture t3 */
+        if (tx_pkt_data.p_data != NULL)
+        {
+          struct pbuf *tx_pbuf = (struct pbuf *)tx_pkt_data.p_data;
+          uint8_t *eth_hdr = (uint8_t *)tx_pbuf->payload;
+          if ((tx_pbuf->len >= 14) && (eth_hdr[12] == PTP_ETHERTYPE_HIGH) && (eth_hdr[13] == PTP_ETHERTYPE_LOW))
+          {
+            const uint8_t *ptp_buf = eth_hdr + 14;
+            ptp_header_t hdr;
+            ptp_parse_header(ptp_buf, &hdr);
+            if (hdr.message_type == PTP_MSGTYPE_DELAY_REQ)
+            {
+              ptp_timestamp_t t3 = { .seconds = tx_pkt_data.timestamp_high, .nanoseconds = tx_pkt_data.timestamp_low };
+              ptp_slave_handle_delay_req_tx(&hdr, t3);
+            }
+          }
+        }
+      }
+      else
+      {
+        printf("TX complete, TTSS not set (status=0x%08lX)\r\n", tx_pkt_data.status);
+      }
+
       /* if it is the last buffer of full frame, free all the linked list of pbufs */
       if (tx_pkt_data.p_data != NULL)
       {
@@ -848,7 +883,50 @@ hal_status_t rx_complete_cb(hal_eth_handle_t *p_eth, uint32_t channel,
     /* provide the received frame to IP stack if last chunk */
     if (rx_pkt_data.status & HAL_ETH_RX_STATUS_LD)
     {
-      
+       uint8_t *eth_hdr = (uint8_t *)first_pbuf->payload;
+      if ((first_pbuf->len >= 14) && (eth_hdr[12] == PTP_ETHERTYPE_HIGH) && (eth_hdr[13] == PTP_ETHERTYPE_LOW))
+      {
+        const uint8_t *ptp_buf = eth_hdr + 14;
+        ptp_header_t hdr;
+        ptp_parse_header(ptp_buf, &hdr);
+
+        if (hdr.message_type == PTP_MSGTYPE_SYNC)
+        {
+          ptp_timestamp_t t2 = { .seconds = rx_pkt_data.timestamp_high, .nanoseconds = rx_pkt_data.timestamp_low };
+          ptp_timestamp_t origin_ts = {0};  /* only valid if one-step; parsed below when needed */
+
+          if (!(hdr.flags & PTP_FLAG_TWO_STEP))
+          {
+            ptp_parse_timestamp(&ptp_buf[34], &origin_ts);
+          }
+          ptp_slave_handle_sync(&hdr, &origin_ts, t2);
+          printf("SYNC seq=%u two_step=%u\r\n", hdr.sequence_id, (hdr.flags & PTP_FLAG_TWO_STEP) ? 1 : 0);
+        }
+        else if (hdr.message_type == PTP_MSGTYPE_FOLLOW_UP)
+        {
+          ptp_timestamp_t t1;
+          ptp_parse_timestamp(&ptp_buf[34], &t1);
+          ptp_slave_handle_followup(&hdr, &t1);
+          printf("FOLLOW_UP seq=%u\r\n", hdr.sequence_id);
+        }
+        else if (hdr.message_type == PTP_MSGTYPE_DELAY_RESP)
+        {
+          ptp_timestamp_t t4;
+          ptp_parse_timestamp(&ptp_buf[34], &t4);
+
+          ptp_port_identity_t requesting_identity;
+          ptp_parse_port_identity(&ptp_buf[44], &requesting_identity);
+
+          ptp_slave_handle_delay_resp(&hdr, &t4, &requesting_identity);
+          printf("DELAY_RESP seq=%u\r\n", hdr.sequence_id);
+        }
+
+        pbuf_free(first_pbuf);
+        first_pbuf_table[channel_idx] = NULL;
+        return HAL_OK;
+      }
+    
+
       if ((rx_pkt_data.status & HAL_ETH_RX_STATUS_TSA) != 0UL)
       {
         printf("RX TS captured: sec=%lu ns=%lu size=%lu\r\n",
@@ -1073,6 +1151,11 @@ err_t lwip_eth_interface_low_level_init(struct netif *p_netif)
     hal_eth_config_t hal_eth_config;
     HAL_ETH_GetConfig(p_netif_context->p_hardware->p_eth, &hal_eth_config);
     memcpy(p_netif->hwaddr, &hal_eth_config.mac_addr[0], sizeof(hal_eth_config.mac_addr));
+  }
+
+  if (err == ERR_OK)
+  {
+    ptp_slave_init(p_netif);
   }
 
 
@@ -1309,3 +1392,15 @@ void lwip_eth_interface_link_monitor_event_notify_from_isr(void)
     portYIELD_FROM_ISR(xHigherPriorityTaskWoken);
   }
 }
+
+void eth_interface_post_ptp_delay_req(void)
+{
+  data_worker_message_t message = {0};
+  message.type = PTP_SEND_DELAY_REQ;
+
+  xQueueSend(data_worker_queue, &message, 0);
+  xTaskNotifyGive(data_worker_task);
+}
+
+
+

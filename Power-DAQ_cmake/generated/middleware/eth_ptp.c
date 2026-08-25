@@ -1,6 +1,7 @@
 // eth_ptp.c
 #include "eth_ptp.h"
 #include "stm32c5xx_hal.h"   // adjust to your actual device header
+#include "stdio.h"
 
 #define PTP_SSINC_NS    20u
 #define PTP_ADDEND_INIT 0x80000000u
@@ -15,6 +16,8 @@ void ptp_core_init(void) //Implementation of PTP core initialization for STM32C5
 
     /* Enable snapshot for ALL received packets (not just PTP event messages) */
     ETH1->MACTSCR |= ETH_MACTSCR_TSENALL;
+    ETH1->MACPFR |= ETH_MACPFR_PR;
+    printf("MACPFR after promisc set = 0x%08lX\r\n", ETH1->MACPFR);
 
     /* 3. Program subsecond increment based on PTP clock (100 MHz -> 20 ns/tick) */
     ETH1->MACSSIR = (PTP_SSINC_NS << ETH_MACSSIR_SSINC_Pos);
@@ -45,4 +48,33 @@ void ptp_read_time(uint32_t *seconds, uint32_t *nanoseconds)
 {
     *seconds     = ETH1->MACSTSR;
     *nanoseconds = ETH1->MACSTNR;
+}
+
+uint32_t ptp_get_nominal_addend(void)
+{
+  return PTP_ADDEND_INIT;
+}
+
+void ptp_set_addend(uint32_t addend)
+{
+  ETH1->MACTSAR = addend;
+  ETH1->MACTSCR |= ETH_MACTSCR_TSADDREG;
+  while (ETH1->MACTSCR & ETH_MACTSCR_TSADDREG) { }
+}
+
+/* Steps the hardware clock by offset_ns (can be negative). One-shot coarse correction. */
+void ptp_step_time(int64_t offset_ns)
+{
+  uint64_t abs_ns = (offset_ns < 0) ? (uint64_t)(-offset_ns) : (uint64_t)offset_ns;
+  uint32_t sec = (uint32_t)(abs_ns / 1000000000ULL);
+  uint32_t ns  = (uint32_t)(abs_ns % 1000000000ULL);
+
+  ETH1->MACSTSUR = sec;
+  /* NOTE: ADDSUB bit position inferred from standard Synopsys convention (bit 31 of the
+   * nanoseconds-update register), not confirmed against RM0522's actual register tables -
+   * same caveat as the earlier TDES2 TTSE bit. Verify against real hardware behavior. */
+  ETH1->MACSTNUR = ns | (offset_ns < 0 ? (1UL << 31) : 0UL);
+
+  ETH1->MACTSCR |= ETH_MACTSCR_TSUPDT;
+  while (ETH1->MACTSCR & ETH_MACTSCR_TSUPDT) { }
 }

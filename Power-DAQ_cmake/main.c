@@ -23,6 +23,7 @@
 #include "lwip/netif.h"
 #include "node_config.h"
 #include "eth_ptp.h"
+#include "ptp_servo.h"
 
 /* Private typedef -----------------------------------------------------------*/
 /* Private define ------------------------------------------------------------*/
@@ -65,7 +66,9 @@ int main(void)
     }
 
     ptp_core_init(); // Initialize the PTP core
-
+    ptp_core_init(); // Initialize the PTP core
+    ptp_servo_init(); // Initialize the clock discipline servo
+    
     mx_lwip_init(); // Initialize the LwIP stack with the ETH1 handle and link mode
     mx_phy_link_mode_t link_mode;
     mx_phy1_get_interface()->get_link_mode(&link_mode);

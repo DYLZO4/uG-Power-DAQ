@@ -18,6 +18,9 @@ include(cmake/components.cmake)
 target_sources(${CMAKE_PROJECT_NAME} PRIVATE
   middleware/lwip/src/apps/mqtt/mqtt.c
   generated/middleware/eth_ptp.c
+  generated/middleware/ptp_protocol.c
+  generated/middleware/ptp_slave.c
+  generated/middleware/ptp_servo.c
 )
 
 target_include_directories(${CMAKE_PROJECT_NAME} PUBLIC
