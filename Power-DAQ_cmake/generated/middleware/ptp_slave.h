@@ -16,6 +16,13 @@
 /* Randomized Delay_Req scheduling window: [0, 2^N) seconds. N=0 -> 1s window. */
 #define PTP_LOG_MIN_DELAY_REQ_INTERVAL  0
 
+/* Deadline for a Delay_Resp to arrive after we send a Delay_Req, before we give up on
+ * the cycle and reset to IDLE. 500ms is generous for a single-switch LAN round trip -
+ * tighten once real round-trip times are observed in the lab. */
+#define PTP_DELAY_RESP_TIMEOUT_MS  500
+
+#define PTP_SLAVE_DOMAIN  0
+
 typedef enum {
   PTP_SLAVE_IDLE = 0,
   PTP_SLAVE_WAIT_FOLLOWUP,
@@ -43,6 +50,7 @@ typedef struct {
 
   struct netif *p_netif;
   TimerHandle_t delay_req_timer;
+  TimerHandle_t delay_resp_timeout_timer;   /* bounds time spent in PTP_SLAVE_WAIT_DELAY_RESP */
 
   SemaphoreHandle_t lock;
 } ptp_slave_ctx_t;

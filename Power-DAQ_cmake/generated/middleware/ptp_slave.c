@@ -6,12 +6,20 @@
 #include "ptp_servo.h"
 
 static void ptp_delay_req_timer_cb(TimerHandle_t xTimer);
+static void ptp_delay_resp_timeout_cb(TimerHandle_t xTimer);
+static void ptp_slave_abandon_cycle(const char *reason);
 
 
 ptp_slave_ctx_t g_ptp_slave;
 
 void ptp_slave_init(struct netif *p_netif)
 {
+  if (g_ptp_slave.lock != NULL)
+  {
+    printf("PTP: ptp_slave_init() called again - ignoring re-init, keeping existing state\r\n");
+    return;
+  }
+
   memset(&g_ptp_slave, 0, sizeof(g_ptp_slave));
   g_ptp_slave.state = PTP_SLAVE_IDLE;
   g_ptp_slave.lock = xSemaphoreCreateMutex();
@@ -24,14 +32,56 @@ void ptp_slave_init(struct netif *p_netif)
          g_ptp_slave.local_mac[0], g_ptp_slave.local_mac[1], g_ptp_slave.local_mac[2],
          g_ptp_slave.local_mac[3], g_ptp_slave.local_mac[4], g_ptp_slave.local_mac[5]);
 
-
   g_ptp_slave.delay_req_timer = xTimerCreate("ptpDelayReq", pdMS_TO_TICKS(1000), pdFALSE, NULL,
                                               ptp_delay_req_timer_cb);
+
+  g_ptp_slave.delay_resp_timeout_timer = xTimerCreate("ptpDelayRespTO",
+                                                       pdMS_TO_TICKS(PTP_DELAY_RESP_TIMEOUT_MS),
+                                                       pdFALSE, NULL,
+                                                       ptp_delay_resp_timeout_cb);
+}
+
+/* Resets state to IDLE and cancels the timeout timer, whatever triggered the abandonment.
+ * Caller must already hold g_ptp_slave.lock. */
+static void ptp_slave_abandon_cycle(const char *reason)
+{
+  xTimerStop(g_ptp_slave.delay_resp_timeout_timer, 0);
+  g_ptp_slave.t3_valid = false;
+  printf("PTP: abandoning cycle (seq=%u) - %s\r\n", g_ptp_slave.pending_delay_req_seq, reason);
+  g_ptp_slave.state = PTP_SLAVE_IDLE;
+}
+
+static void ptp_delay_resp_timeout_cb(TimerHandle_t xTimer)
+{
+  (void)xTimer;
+  xSemaphoreTake(g_ptp_slave.lock, portMAX_DELAY);
+
+  /* Only act if we're still actually waiting - a legitimate Delay_Resp may have arrived
+   * and stopped this timer in the same tick window it was firing. */
+  if (g_ptp_slave.state == PTP_SLAVE_WAIT_DELAY_RESP)
+  {
+    ptp_slave_abandon_cycle("Delay_Resp timeout");
+  }
+
+  xSemaphoreGive(g_ptp_slave.lock);
 }
 
 void ptp_slave_handle_sync(const ptp_header_t *hdr, const ptp_timestamp_t *origin_ts, ptp_timestamp_t t2)
 {
+  if (hdr->domain_number != PTP_SLAVE_DOMAIN)
+  {
+    return;  /* not our domain - ignore silently, don't touch state */
+  }
+
   xSemaphoreTake(g_ptp_slave.lock, portMAX_DELAY);
+
+  /* A new Sync while still waiting on a Delay_Resp would otherwise silently abandon
+   * the old cycle via overwrite below - make that explicit and cancel the now-stale
+   * timeout so it doesn't fire later against the new cycle's state. */
+  if (g_ptp_slave.state == PTP_SLAVE_WAIT_DELAY_RESP)
+  {
+    ptp_slave_abandon_cycle("new Sync arrived mid-cycle");
+  }
 
   g_ptp_slave.sync_seq_id = hdr->sequence_id;
   g_ptp_slave.t2 = t2;
@@ -144,6 +194,7 @@ err_t ptp_send_delay_req(void)
   g_ptp_slave.pending_delay_req_seq = seq;
   g_ptp_slave.t3_valid = false;
   g_ptp_slave.state = PTP_SLAVE_WAIT_DELAY_RESP;
+  xTimerStart(g_ptp_slave.delay_resp_timeout_timer, 0);
   xSemaphoreGive(g_ptp_slave.lock);
 
   return err;
@@ -180,6 +231,8 @@ void ptp_slave_handle_delay_resp(const ptp_header_t *hdr, const ptp_timestamp_t 
 
   if ((g_ptp_slave.state == PTP_SLAVE_WAIT_DELAY_RESP) && (hdr->sequence_id == g_ptp_slave.pending_delay_req_seq))
   {
+    xTimerStop(g_ptp_slave.delay_resp_timeout_timer, 0);
+
     if (!g_ptp_slave.t3_valid)
     {
       printf("PTP: Delay_Resp seq=%u arrived before t3 was captured - dropping this cycle\r\n", hdr->sequence_id);

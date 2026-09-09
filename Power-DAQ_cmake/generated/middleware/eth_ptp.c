@@ -6,6 +6,9 @@
 #define PTP_SSINC_NS    20u
 #define PTP_ADDEND_INIT 0x80000000u
 
+#define PTP_MCAST_MACA1LR   0x00191B01u   /* bytes 0-3: 01:1B:19:00 */
+#define PTP_MCAST_MACA1HR   0x00000000u   /* bytes 4-5: 00:00 */
+
 void ptp_core_init(void) //Implementation of PTP core initialization for STM32C5xx (RM0522 p.2239)
 {
     /* 1. Mask the Timestamp Trigger interrupt (bit 12 of MACIER) */
@@ -16,8 +19,10 @@ void ptp_core_init(void) //Implementation of PTP core initialization for STM32C5
 
     /* Enable snapshot for ALL received packets (not just PTP event messages) */
     ETH1->MACTSCR |= ETH_MACTSCR_TSENALL;
-    ETH1->MACPFR |= ETH_MACPFR_PR;
-    printf("MACPFR after promisc set = 0x%08lX\r\n", ETH1->MACPFR);
+
+    /*perfect-filter match on PTP multicast */
+    ETH1->MACA1LR = PTP_MCAST_MACA1LR;
+    ETH1->MACA1HR = PTP_MCAST_MACA1HR | ETH_MACA1HR_AE;   /* AE = address enable, bit 31 */
 
     /* 3. Program subsecond increment based on PTP clock (100 MHz -> 20 ns/tick) */
     ETH1->MACSSIR = (PTP_SSINC_NS << ETH_MACSSIR_SSINC_Pos);
