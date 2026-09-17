@@ -18,8 +18,8 @@
 /* Includes ------------------------------------------------------------------*/
 #include "eth_interface_freertos.h"
 #include "lwip/netifapi.h"
-#include "generated/middleware/ptp_protocol.h"
-#include "generated/middleware/ptp_slave.h"
+#include "ptp_eth_hooks.h"
+#include "ptp_slave.h"
 
 #include "stm32_hal.h"
 #include "mx_lwip.h"
@@ -752,43 +752,7 @@ hal_status_t tx_complete_cb(hal_eth_handle_t *p_eth, uint32_t channel,
     if ((tx_pkt_data.status & HAL_ETH_TX_STATUS_LD) == HAL_ETH_TX_STATUS_LD)
     {
 
-      if ((tx_pkt_data.status & HAL_ETH_TX_STATUS_TTSS) != 0UL)
-      {
-        printf("TX TS captured: sec=%lu ns=%lu\r\n",
-               tx_pkt_data.timestamp_high, tx_pkt_data.timestamp_low);
-      }
-      else
-      {
-        printf("TX complete, TTSS not set (status=0x%08lX)\r\n", tx_pkt_data.status);
-      }
-      
-      if ((tx_pkt_data.status & HAL_ETH_TX_STATUS_TTSS) != 0UL)
-      {
-        printf("TX TS captured: sec=%lu ns=%lu\r\n",
-              tx_pkt_data.timestamp_high, tx_pkt_data.timestamp_low);
-
-        /* Check if this completed TX was our Delay_Req, so we can capture t3 */
-        if (tx_pkt_data.p_data != NULL)
-        {
-          struct pbuf *tx_pbuf = (struct pbuf *)tx_pkt_data.p_data;
-          uint8_t *eth_hdr = (uint8_t *)tx_pbuf->payload;
-          if ((tx_pbuf->len >= 14) && (eth_hdr[12] == PTP_ETHERTYPE_HIGH) && (eth_hdr[13] == PTP_ETHERTYPE_LOW))
-          {
-            const uint8_t *ptp_buf = eth_hdr + 14;
-            ptp_header_t hdr;
-            ptp_parse_header(ptp_buf, &hdr);
-            if (hdr.message_type == PTP_MSGTYPE_DELAY_REQ)
-            {
-              ptp_timestamp_t t3 = { .seconds = tx_pkt_data.timestamp_high, .nanoseconds = tx_pkt_data.timestamp_low };
-              ptp_slave_handle_delay_req_tx(&hdr, t3);
-            }
-          }
-        }
-      }
-      else
-      {
-        printf("TX complete, TTSS not set (status=0x%08lX)\r\n", tx_pkt_data.status);
-      }
+      ptp_eth_handle_tx_complete(tx_pkt_data);
 
       /* if it is the last buffer of full frame, free all the linked list of pbufs */
       if (tx_pkt_data.p_data != NULL)
@@ -883,49 +847,12 @@ hal_status_t rx_complete_cb(hal_eth_handle_t *p_eth, uint32_t channel,
     /* provide the received frame to IP stack if last chunk */
     if (rx_pkt_data.status & HAL_ETH_RX_STATUS_LD)
     {
-       uint8_t *eth_hdr = (uint8_t *)first_pbuf->payload;
-      if ((first_pbuf->len >= 14) && (eth_hdr[12] == PTP_ETHERTYPE_HIGH) && (eth_hdr[13] == PTP_ETHERTYPE_LOW))
+      if (ptp_eth_try_handle_rx(first_pbuf, rx_pkt_data))
       {
-        const uint8_t *ptp_buf = eth_hdr + 14;
-        ptp_header_t hdr;
-        ptp_parse_header(ptp_buf, &hdr);
-
-        if (hdr.message_type == PTP_MSGTYPE_SYNC)
-        {
-          ptp_timestamp_t t2 = { .seconds = rx_pkt_data.timestamp_high, .nanoseconds = rx_pkt_data.timestamp_low };
-          ptp_timestamp_t origin_ts = {0};  /* only valid if one-step; parsed below when needed */
-
-          if (!(hdr.flags & PTP_FLAG_TWO_STEP))
-          {
-            ptp_parse_timestamp(&ptp_buf[34], &origin_ts);
-          }
-          ptp_slave_handle_sync(&hdr, &origin_ts, t2);
-          printf("SYNC seq=%u two_step=%u\r\n", hdr.sequence_id, (hdr.flags & PTP_FLAG_TWO_STEP) ? 1 : 0);
-        }
-        else if (hdr.message_type == PTP_MSGTYPE_FOLLOW_UP)
-        {
-          ptp_timestamp_t t1;
-          ptp_parse_timestamp(&ptp_buf[34], &t1);
-          ptp_slave_handle_followup(&hdr, &t1);
-          printf("FOLLOW_UP seq=%u\r\n", hdr.sequence_id);
-        }
-        else if (hdr.message_type == PTP_MSGTYPE_DELAY_RESP)
-        {
-          ptp_timestamp_t t4;
-          ptp_parse_timestamp(&ptp_buf[34], &t4);
-
-          ptp_port_identity_t requesting_identity;
-          ptp_parse_port_identity(&ptp_buf[44], &requesting_identity);
-
-          ptp_slave_handle_delay_resp(&hdr, &t4, &requesting_identity);
-          printf("DELAY_RESP seq=%u\r\n", hdr.sequence_id);
-        }
-
         pbuf_free(first_pbuf);
         first_pbuf_table[channel_idx] = NULL;
         return HAL_OK;
       }
-    
 
       if ((rx_pkt_data.status & HAL_ETH_RX_STATUS_TSA) != 0UL)
       {

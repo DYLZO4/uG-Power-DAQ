@@ -66,7 +66,6 @@ int main(void)
     }
 
     ptp_core_init(); // Initialize the PTP core
-    ptp_core_init(); // Initialize the PTP core
     ptp_servo_init(); // Initialize the clock discipline servo
     
     mx_lwip_init(); // Initialize the LwIP stack with the ETH1 handle and link mode

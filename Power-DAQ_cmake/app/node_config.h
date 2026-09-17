@@ -26,7 +26,7 @@
 #define BROKER_IP_ADDR0    192
 #define BROKER_IP_ADDR1    168
 #define BROKER_IP_ADDR2    99
-#define BROKER_IP_ADDR3    10
+#define BROKER_IP_ADDR3    1
 #define BROKER_PORT        1883
 
 /* ---- Derived, don't touch ---- */
