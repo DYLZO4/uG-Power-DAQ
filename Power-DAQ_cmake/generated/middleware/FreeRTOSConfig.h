@@ -49,7 +49,11 @@
 #define configUSE_TIMERS                              1U
 #define configTIMER_TASK_PRIORITY                     2U
 #define configTIMER_QUEUE_LENGTH                      10U
-#define configTIMER_TASK_STACK_DEPTH                  128U
+/* Was 128 (512B) - already razor-thin for the E2E delay-timeout+printf path alone; the P2P
+ * peer-delay timers added a second recurring timer callback on this same task and pushed it
+ * into a real ARMv8-M hardware-detected stack overflow (CFSR STKOF, HFSR FORCED). Doubled for
+ * real headroom rather than the bare minimum to not fit. */
+#define configTIMER_TASK_STACK_DEPTH                  256U
 #define configIDLE_SHOULD_YIELD                       1U
 #define configUSE_APPLICATION_TASK_TAG                0U
 #define configUSE_PORT_OPTIMISED_TASK_SELECTION       0U
