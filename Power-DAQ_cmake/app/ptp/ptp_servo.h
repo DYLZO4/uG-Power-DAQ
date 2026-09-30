@@ -7,7 +7,8 @@
 typedef struct {
   bool locked;
   uint32_t nominal_addend;
-  int32_t addend_correction;   /* accumulated adjustment applied on top of nominal */
+  int32_t addend_correction;   /* P + I, clamped, applied on top of nominal */
+  int64_t integral_accum;      /* addend units */
 } ptp_servo_t;
 
 extern ptp_servo_t g_ptp_servo;
@@ -15,8 +16,7 @@ extern ptp_servo_t g_ptp_servo;
 /* Call once at startup, after ptp_core_init() has programmed the nominal addend */
 void ptp_servo_init(void);
 
-/* Feed a new offset measurement (nanoseconds) into the servo.
- * Called after each successful offset/delay computation. */
+/* Feeds a new offset measurement (ns) into the servo */
 void ptp_servo_feed(int64_t offset_ns);
 
 #endif /* PTP_SERVO_H */
