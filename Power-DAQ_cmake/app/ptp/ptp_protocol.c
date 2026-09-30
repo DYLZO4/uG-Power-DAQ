@@ -3,6 +3,7 @@
 #include <stdio.h>
 
 const uint8_t PTP_MULTICAST_MAC[6] = { 0x01, 0x1B, 0x19, 0x00, 0x00, 0x00 };
+const uint8_t PTP_PDELAY_MULTICAST_MAC[6] = { 0x01, 0x80, 0xC2, 0x00, 0x00, 0x0E };
 
 uint16_t ptp_rd_u16(const uint8_t *p) { return ((uint16_t)p[0] << 8) | p[1]; }
 
@@ -15,6 +16,13 @@ uint64_t ptp_rd_u48(const uint8_t *p)
 {
   uint64_t v = 0;
   for (int i = 0; i < 6; i++) { v = (v << 8) | p[i]; }
+  return v;
+}
+
+uint64_t ptp_rd_u64(const uint8_t *p)
+{
+  uint64_t v = 0;
+  for (int i = 0; i < 8; i++) { v = (v << 8) | p[i]; }
   return v;
 }
 
@@ -38,6 +46,10 @@ void ptp_parse_header(const uint8_t *buf, ptp_header_t *hdr)
   hdr->message_length = ptp_rd_u16(&buf[2]);
   hdr->domain_number  = buf[4];
   hdr->flags          = ptp_rd_u16(&buf[6]);
+
+  /* correctionField is 2^-16 ns fixed point; drop sub-ns bits.
+   * Relies on arithmetic signed right shift (true on ARM GCC). */
+  hdr->correction_ns = (int64_t)ptp_rd_u64(&buf[8]) >> 16;
 
   /* sourcePortIdentity: bytes 20-27 clockIdentity, 28-29 portNumber */
   for (int i = 0; i < 8; i++) { hdr->source_port_identity.clock_identity.id[i] = buf[20 + i]; }

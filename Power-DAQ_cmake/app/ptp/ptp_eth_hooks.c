@@ -18,7 +18,7 @@ bool ptp_eth_try_handle_rx(struct pbuf *first_pbuf, hal_eth_rx_cb_pkt_data_t rx_
   if (hdr.message_type == PTP_MSGTYPE_SYNC)
   {
     ptp_timestamp_t t2 = { .seconds = rx_pkt_data.timestamp_high, .nanoseconds = rx_pkt_data.timestamp_low };
-    ptp_timestamp_t origin_ts = {0};  /* only valid if one-step; parsed below when needed */
+    ptp_timestamp_t origin_ts = {0};  /* only valid for one-step */
 
     if (!(hdr.flags & PTP_FLAG_TWO_STEP))
     {
@@ -45,6 +45,30 @@ bool ptp_eth_try_handle_rx(struct pbuf *first_pbuf, hal_eth_rx_cb_pkt_data_t rx_
     ptp_slave_handle_delay_resp(&hdr, &t4, &requesting_identity);
     printf("DELAY_RESP seq=%u\r\n", hdr.sequence_id);
   }
+  else if (hdr.message_type == PTP_MSGTYPE_PDELAY_RESP)
+  {
+    ptp_timestamp_t t2;  /* requestReceiptTimestamp */
+    ptp_parse_timestamp(&ptp_buf[34], &t2);
+
+    ptp_port_identity_t requesting_identity;
+    ptp_parse_port_identity(&ptp_buf[44], &requesting_identity);
+
+    ptp_timestamp_t t4 = { .seconds = rx_pkt_data.timestamp_high, .nanoseconds = rx_pkt_data.timestamp_low };
+
+    ptp_slave_handle_pdelay_resp(&hdr, &t2, t4, &requesting_identity, hdr.correction_ns);
+    printf("PDELAY_RESP seq=%u\r\n", hdr.sequence_id);
+  }
+  else if (hdr.message_type == PTP_MSGTYPE_PDELAY_RESP_FOLLOW_UP)
+  {
+    ptp_timestamp_t t3;  /* responseOriginTimestamp */
+    ptp_parse_timestamp(&ptp_buf[34], &t3);
+
+    ptp_port_identity_t requesting_identity;
+    ptp_parse_port_identity(&ptp_buf[44], &requesting_identity);
+
+    ptp_slave_handle_pdelay_resp_followup(&hdr, &t3, &requesting_identity);
+    printf("PDELAY_RESP_FOLLOW_UP seq=%u\r\n", hdr.sequence_id);
+  }
 
   return true;
 }
@@ -59,7 +83,6 @@ void ptp_eth_handle_tx_complete(hal_eth_tx_cb_pkt_data_t tx_pkt_data)
 
   printf("TX TS captured: sec=%lu ns=%lu\r\n", tx_pkt_data.timestamp_high, tx_pkt_data.timestamp_low);
 
-  /* Check if this completed TX was our Delay_Req, so we can capture t3 */
   if (tx_pkt_data.p_data == NULL)
   {
     return;
@@ -76,6 +99,11 @@ void ptp_eth_handle_tx_complete(hal_eth_tx_cb_pkt_data_t tx_pkt_data)
     {
       ptp_timestamp_t t3 = { .seconds = tx_pkt_data.timestamp_high, .nanoseconds = tx_pkt_data.timestamp_low };
       ptp_slave_handle_delay_req_tx(&hdr, t3);
+    }
+    else if (hdr.message_type == PTP_MSGTYPE_PDELAY_REQ)
+    {
+      ptp_timestamp_t t1 = { .seconds = tx_pkt_data.timestamp_high, .nanoseconds = tx_pkt_data.timestamp_low };
+      ptp_slave_handle_pdelay_req_tx(&hdr, t1);
     }
   }
 }

@@ -5,10 +5,13 @@
 #include <stddef.h>
 
 /* PTP message types (messageType field, low nibble of byte 0) */
-#define PTP_MSGTYPE_SYNC        0x0U
-#define PTP_MSGTYPE_DELAY_REQ   0x1U
-#define PTP_MSGTYPE_FOLLOW_UP   0x8U
-#define PTP_MSGTYPE_DELAY_RESP  0x9U
+#define PTP_MSGTYPE_SYNC                    0x0U
+#define PTP_MSGTYPE_DELAY_REQ               0x1U
+#define PTP_MSGTYPE_PDELAY_REQ              0x2U
+#define PTP_MSGTYPE_PDELAY_RESP             0x3U
+#define PTP_MSGTYPE_FOLLOW_UP               0x8U
+#define PTP_MSGTYPE_DELAY_RESP              0x9U
+#define PTP_MSGTYPE_PDELAY_RESP_FOLLOW_UP   0xAU
 
 /* flagField bit for twoStepFlag (first octet of the 2-byte flagField, bit 1) */
 #define PTP_FLAG_TWO_STEP       0x0002U
@@ -17,11 +20,16 @@
 #define PTP_ETHERTYPE_LOW       0xF7U
 
 #define PTP_MSG_LEN_DELAY_REQ         44U   /* 34-byte header + 10-byte body */
+#define PTP_MSG_LEN_PDELAY            54U   /* 34-byte header + 20-byte body, all Pdelay types */
 #define PTP_CTRL_DELAY_REQ            0x01U
+#define PTP_CTRL_ALL_OTHERS          0x05U  /* controlField for non-legacy message types */
 #define PTP_LOG_MSG_INTERVAL_UNUSED   0x7FU  /* per spec, for event-less messages */
 
-/* PTP primary event-message multicast MAC (01:1B:19:00:00:00) */
+/* PTP general multicast MAC (01:1B:19:00:00:00) */
 extern const uint8_t PTP_MULTICAST_MAC[6];
+
+/* PTP peer-delay multicast MAC (01:80:C2:00:00:0E) */
+extern const uint8_t PTP_PDELAY_MULTICAST_MAC[6];
 
 typedef struct {
   uint8_t id[8];   /* EUI-64 clockIdentity */
@@ -43,6 +51,7 @@ typedef struct {
   uint16_t message_length;
   uint8_t  domain_number;
   uint16_t flags;
+  int64_t  correction_ns;   /* correctionField, whole ns */
   uint16_t sequence_id;
   uint8_t  control_field;
   uint8_t  log_message_interval;
@@ -53,6 +62,7 @@ typedef struct {
 uint16_t ptp_rd_u16(const uint8_t *p);
 uint32_t ptp_rd_u32(const uint8_t *p);
 uint64_t ptp_rd_u48(const uint8_t *p);
+uint64_t ptp_rd_u64(const uint8_t *p);
 
 /* Raw big-endian field writers */
 void ptp_wr_u16(uint8_t *p, uint16_t v);

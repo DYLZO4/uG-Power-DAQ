@@ -60,7 +60,8 @@ typedef enum
   ERR_MSG,           /**< Error message. */
   DATA_HW_EVENT,     /**< Hardware data event (incoming RX). */
   MW_OUTPUT_BUFFER,  /**< Middleware output buffer to be transmitted. */
-  PTP_SEND_DELAY_REQ   /* */
+  PTP_SEND_DELAY_REQ,  /* */
+  PTP_SEND_PDELAY_REQ  /* */
 } data_worker_msg_type_t;
 
 /**
@@ -696,6 +697,10 @@ void data_worker_thread(void *arg)
       {
         ptp_send_delay_req();
       }
+      else if (message.type == PTP_SEND_PDELAY_REQ)
+      {
+        ptp_send_pdelay_req();
+      }
       else
       {
         /* other message type ? */
@@ -1324,6 +1329,15 @@ void eth_interface_post_ptp_delay_req(void)
 {
   data_worker_message_t message = {0};
   message.type = PTP_SEND_DELAY_REQ;
+
+  xQueueSend(data_worker_queue, &message, 0);
+  xTaskNotifyGive(data_worker_task);
+}
+
+void eth_interface_post_ptp_pdelay_req(void)
+{
+  data_worker_message_t message = {0};
+  message.type = PTP_SEND_PDELAY_REQ;
 
   xQueueSend(data_worker_queue, &message, 0);
   xTaskNotifyGive(data_worker_task);

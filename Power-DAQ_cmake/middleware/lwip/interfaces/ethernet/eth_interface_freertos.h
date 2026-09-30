@@ -112,6 +112,7 @@ err_t lwip_eth_interface_low_level_output(struct netif *netif, struct pbuf *p);
 void lwip_eth_interface_link_monitor_event_notify_from_isr(void);
 
 void eth_interface_post_ptp_delay_req(void);
+void eth_interface_post_ptp_pdelay_req(void);
 
 #ifdef __cplusplus
 }
