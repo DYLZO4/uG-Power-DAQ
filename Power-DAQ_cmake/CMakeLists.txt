@@ -56,6 +56,11 @@ else()
 endif()
 target_compile_definitions(${CMAKE_PROJECT_NAME} PUBLIC DAQ_BOOT_NEUTRAL_MODE=${DAQ_BOOT_NEUTRAL_MODE})
 
+# Also publish every raw DAQ2 packet (~470/s, ~6.5 Mbit/s) to daq2/<node>/samples. Off: the
+# historian only ingests the JSON topics, and nothing decodes DAQ2 yet.
+option(MQTT_PUBLISH_DAQ2 "Publish raw binary DAQ2 packets over MQTT" OFF)
+target_compile_definitions(${CMAKE_PROJECT_NAME} PUBLIC MQTT_PUBLISH_DAQ2=$<BOOL:${MQTT_PUBLISH_DAQ2}>)
+
 target_compile_options(${CMAKE_PROJECT_NAME} PUBLIC
   # Add additional compiler flags here
   -O2
