@@ -60,8 +60,18 @@ void ptp_core_init(void)
 
 void ptp_read_time(uint32_t *seconds, uint32_t *nanoseconds)
 {
-    *seconds     = ETH1->MACSTSR;
-    *nanoseconds = ETH1->MACSTNR;
+    uint32_t sec;
+    uint32_t ns;
+
+    /* Re-read if seconds rolled over between the two reads, else the result is off by 1 s */
+    do
+    {
+        sec = ETH1->MACSTSR;
+        ns  = ETH1->MACSTNR & ETH_MACSTNR_TSSS_Msk;
+    } while (sec != ETH1->MACSTSR);
+
+    *seconds     = sec;
+    *nanoseconds = ns;
 }
 
 /* Prints PTP time as HH:MM:SS.ns for debugging. PTP seconds are TAI (~37 s ahead of UTC). */
