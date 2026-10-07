@@ -13,8 +13,8 @@
 #define PTP_MSGTYPE_DELAY_RESP              0x9U
 #define PTP_MSGTYPE_PDELAY_RESP_FOLLOW_UP   0xAU
 
-/* flagField bit for twoStepFlag (first octet of the 2-byte flagField, bit 1) */
-#define PTP_FLAG_TWO_STEP       0x0002U
+/* twoStepFlag is bit 1 of the first flagField octet; flags is read big-endian, so that octet is the high byte */
+#define PTP_FLAG_TWO_STEP       0x0200U
 
 #define PTP_ETHERTYPE_HIGH      0x88U
 #define PTP_ETHERTYPE_LOW       0xF7U
