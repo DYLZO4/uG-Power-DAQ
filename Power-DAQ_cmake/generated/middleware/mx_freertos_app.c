@@ -50,7 +50,7 @@ int32_t app_synctasks_init (void)
 
   /* DAQTask creation-------------------------------------*/
   ret = xTaskCreate(StartDAQTask, "DAQTask", DAQTask_stack_size,
-                    (void*) NULL, 3, &DAQTask_Handle);
+                    (void*) NULL, 26, &DAQTask_Handle);   /* local edit, see lwipopts_user.h */
 
   if (ret != pdPASS)
   {
@@ -59,7 +59,7 @@ int32_t app_synctasks_init (void)
 
   /* MQTTTask creation-------------------------------------*/
   ret = xTaskCreate(StartMQTTTask, "MQTTTask", MQTTTask_stack_size,
-                    (void*) NULL, 0, &MQTTTask_Handle);
+                    (void*) NULL, 8, &MQTTTask_Handle);   /* local edit */
 
   if (ret != pdPASS)
   {

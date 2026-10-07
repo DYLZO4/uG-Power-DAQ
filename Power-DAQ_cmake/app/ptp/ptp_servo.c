@@ -150,9 +150,8 @@ void ptp_servo_feed(int64_t offset_ns, int64_t master_time_ns)
 
     uint32_t new_addend = g_ptp_servo.nominal_addend + (uint32_t)g_ptp_servo.addend_correction;
     ptp_set_addend(new_addend);
-    ptp_print_signed_ns("PTP servo: PI correction, offset=", offset_ns);
     /* newlib-nano printf has no %lld; clamped values fit in long */
-    printf("PTP servo: p_term=%ld integral=%ld addend_correction=%ld\r\n",
+    PTP_TRACE("PTP servo: p_term=%ld integral=%ld addend_correction=%ld\r\n",
            (long)p_term, (long)(g_ptp_servo.integral_accum / PTP_SERVO_KI_DEN), (long)g_ptp_servo.addend_correction);
   }
 }

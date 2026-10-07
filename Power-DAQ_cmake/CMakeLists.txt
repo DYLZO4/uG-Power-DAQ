@@ -24,6 +24,7 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
   app/ptp/ptp_eth_hooks.c
   app/daq/daq_task.c
   app/mqtt/mqtt_task.c
+  app/rtos_hooks.c
 )
 
 target_include_directories(${CMAKE_PROJECT_NAME} PUBLIC

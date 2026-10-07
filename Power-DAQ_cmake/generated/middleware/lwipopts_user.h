@@ -26,6 +26,14 @@
 /* Example:
 #define MEM_SIZE 32768
 */
+
+/* Task priorities (higher number = higher priority), set together with mx_lwip.h,
+ * mx_freertos_app.c and FreeRTOSConfig.h:
+ *   DAQ 26 > ETH data worker 18 > TCPIP 17 > timer service 10 > MQTT 8 > link monitor 5.
+ * Sampling must preempt networking; PTP timestamps are taken in hardware, so the extra
+ * scheduling latency on PTP messages doesn't affect accuracy. */
+#undef TCPIP_THREAD_PRIO
+#define TCPIP_THREAD_PRIO 17
 //Enable statistics collection in LwIP for debugging and performance analysis
 #define LWIP_STATS       1
 #define LWIP_STATS_DISPLAY 1

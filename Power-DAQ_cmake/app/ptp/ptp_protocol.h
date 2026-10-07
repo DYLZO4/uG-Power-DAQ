@@ -3,6 +3,16 @@
 
 #include <stdint.h>
 #include <stddef.h>
+#include <stdio.h>
+
+/* Per-message PTP logging (every Sync/Follow_Up/Pdelay exchange, TX timestamps, PI terms).
+ * Off by default: at ~10 lines/s it ties up the UART and the tasks that print. Errors, steps,
+ * the frequency estimate and one offset line per Sync always print.
+ * Enable with -DPTP_VERBOSE=1 (e.g. cmake --preset ... -DCMAKE_C_FLAGS=-DPTP_VERBOSE=1). */
+#ifndef PTP_VERBOSE
+#define PTP_VERBOSE 0
+#endif
+#define PTP_TRACE(...)  do { if (PTP_VERBOSE) { printf(__VA_ARGS__); } } while (0)
 
 /* PTP message types (messageType field, low nibble of byte 0) */
 #define PTP_MSGTYPE_SYNC                    0x0U

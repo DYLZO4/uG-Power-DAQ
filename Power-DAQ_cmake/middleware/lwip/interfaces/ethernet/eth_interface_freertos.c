@@ -861,7 +861,7 @@ hal_status_t rx_complete_cb(hal_eth_handle_t *p_eth, uint32_t channel,
 
       if ((rx_pkt_data.status & HAL_ETH_RX_STATUS_TSA) != 0UL)
       {
-        printf("RX TS captured: sec=%lu ns=%lu size=%lu\r\n",
+        PTP_TRACE("RX TS captured: sec=%lu ns=%lu size=%lu\r\n",
                rx_pkt_data.timestamp_high, rx_pkt_data.timestamp_low, rx_pkt_size);
       }
 

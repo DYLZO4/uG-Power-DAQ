@@ -153,7 +153,7 @@ static void ptp_slave_p2p_try_offset(void)
     int64_t offset_ns = (t2_ns - t1_ns) - g_ptp_slave.mean_path_delay_ns - g_ptp_slave.sync_correction_ns;
 
     ptp_print_signed_ns("PTP offset (P2P) = ", offset_ns);
-    ptp_print_time_of_day();
+    if (PTP_VERBOSE) { ptp_print_time_of_day(); }
     ptp_servo_feed(offset_ns, t1_ns);
   }
   else
@@ -225,7 +225,7 @@ err_t ptp_send_delay_req(void)
 {
   uint8_t frame_buf[PTP_DELAY_REQ_FRAME_LEN];
   uint16_t seq = ptp_build_delay_req_frame(&g_ptp_slave, frame_buf, sizeof(frame_buf));
-  printf("PTP: sending DELAY_REQ seq=%u\r\n", seq);
+  PTP_TRACE("PTP: sending DELAY_REQ seq=%u\r\n", seq);
 
   struct pbuf *p = pbuf_alloc(PBUF_RAW, PTP_DELAY_REQ_FRAME_LEN, PBUF_RAM);
   if (p == NULL)
@@ -255,7 +255,7 @@ void ptp_slave_handle_delay_req_tx(const ptp_header_t *hdr, ptp_timestamp_t t3)
   {
     g_ptp_slave.t3 = t3;
     g_ptp_slave.t3_valid = true;
-    printf("PTP: t3 captured for seq=%u\r\n", hdr->sequence_id);
+    PTP_TRACE("PTP: t3 captured for seq=%u\r\n", hdr->sequence_id);
   }
   else
   {
@@ -298,8 +298,11 @@ void ptp_slave_handle_delay_resp(const ptp_header_t *hdr, const ptp_timestamp_t 
       int64_t delay_ns  = ((t2_ns - t1_ns) + (t4_ns - t3_ns)) / 2;
 
       ptp_print_signed_ns("PTP offset (E2E) = ", offset_ns);
-      ptp_print_signed_ns("PTP path_delay (E2E) = ", delay_ns);
-      ptp_print_time_of_day();
+      if (PTP_VERBOSE)
+      {
+        ptp_print_signed_ns("PTP path_delay (E2E) = ", delay_ns);
+        ptp_print_time_of_day();
+      }
 
       ptp_servo_feed(offset_ns, t1_ns);
 
@@ -363,7 +366,7 @@ static void ptp_slave_pdelay_finalize(void)
       ((t4_ns - t1_ns) - (t3_ns - t2_ns) - g_ptp_slave.pdelay_correction_ns) / 2;
   g_ptp_slave.mean_path_delay_valid = true;
 
-  ptp_print_signed_ns("PTP path_delay (P2P) = ", g_ptp_slave.mean_path_delay_ns);
+  if (PTP_VERBOSE) { ptp_print_signed_ns("PTP path_delay (P2P) = ", g_ptp_slave.mean_path_delay_ns); }
 
   g_ptp_slave.pdelay_state = PTP_PDELAY_IDLE;
 }
@@ -435,7 +438,7 @@ err_t ptp_send_pdelay_req(void)
 
   uint8_t frame_buf[PTP_PDELAY_REQ_FRAME_LEN];
   uint16_t seq = ptp_build_pdelay_req_frame(&g_ptp_slave, frame_buf, sizeof(frame_buf));
-  printf("PTP: sending PDELAY_REQ seq=%u\r\n", seq);
+  PTP_TRACE("PTP: sending PDELAY_REQ seq=%u\r\n", seq);
 
   struct pbuf *p = pbuf_alloc(PBUF_RAW, PTP_PDELAY_REQ_FRAME_LEN, PBUF_RAM);
   if (p == NULL)
@@ -466,7 +469,7 @@ void ptp_slave_handle_pdelay_req_tx(const ptp_header_t *hdr, ptp_timestamp_t t1)
   {
     g_ptp_slave.pdelay_t1 = t1;
     g_ptp_slave.pdelay_t1_valid = true;
-    printf("PTP: pdelay t1 captured for seq=%u\r\n", hdr->sequence_id);
+    PTP_TRACE("PTP: pdelay t1 captured for seq=%u\r\n", hdr->sequence_id);
   }
   else
   {
@@ -502,7 +505,7 @@ void ptp_slave_handle_pdelay_resp(const ptp_header_t *hdr, const ptp_timestamp_t
     {
       g_ptp_slave.pdelay_correction_ns = correction_ns;
       g_ptp_slave.pdelay_state = PTP_PDELAY_WAIT_RESP_FOLLOWUP;
-      printf("PTP: Pdelay_Resp seq=%u two-step, waiting for Pdelay_Resp_Follow_Up\r\n",
+      PTP_TRACE("PTP: Pdelay_Resp seq=%u two-step, waiting for Pdelay_Resp_Follow_Up\r\n",
              hdr->sequence_id);
     }
     else
@@ -511,7 +514,7 @@ void ptp_slave_handle_pdelay_resp(const ptp_header_t *hdr, const ptp_timestamp_t
       int64_t t2_ns = ptp_timestamp_to_ns(&g_ptp_slave.pdelay_t2);
       g_ptp_slave.pdelay_t3_ns = t2_ns + correction_ns;
       g_ptp_slave.pdelay_correction_ns = 0;
-      printf("PTP: Pdelay_Resp seq=%u one-step, derived t3 from correctionField\r\n",
+      PTP_TRACE("PTP: Pdelay_Resp seq=%u one-step, derived t3 from correctionField\r\n",
              hdr->sequence_id);
       ptp_slave_pdelay_finalize();
     }
