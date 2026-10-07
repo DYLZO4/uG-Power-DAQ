@@ -34,6 +34,22 @@
  * scheduling latency on PTP messages doesn't affect accuracy. */
 #undef TCPIP_THREAD_PRIO
 #define TCPIP_THREAD_PRIO 17
+
+/* Buffering for streaming samples over MQTT. A binary sample packet is up to ~4.2 KB, so the
+ * MQTT output ring holds one plus framing, and TCP can keep ~12 full segments in flight before
+ * lwIP pushes back. These are capacities, not a delivery guarantee: when they fill, MQTT
+ * publishes fail and the caller drops data rather than blocking.
+ * MQTT_* were CMake -D defines (2048 / 8); moved here with the rest. */
+#define MQTT_OUTPUT_RINGBUF_SIZE 8192
+#define MQTT_REQ_MAX_IN_FLIGHT   16
+#undef MEM_SIZE
+#define MEM_SIZE                 32768             /* was 16384; TCP_SND_BUF comes out of this */
+#undef TCP_SND_BUF
+#define TCP_SND_BUF              (12 * TCP_MSS)    /* was 4 * MSS */
+#undef TCP_SND_QUEUELEN
+#define TCP_SND_QUEUELEN         48
+#undef MEMP_NUM_TCP_SEG
+#define MEMP_NUM_TCP_SEG         64                /* >= TCP_SND_QUEUELEN */
 //Enable statistics collection in LwIP for debugging and performance analysis
 #define LWIP_STATS       1
 #define LWIP_STATS_DISPLAY 1

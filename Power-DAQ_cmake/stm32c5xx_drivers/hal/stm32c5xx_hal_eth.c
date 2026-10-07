@@ -6787,10 +6787,13 @@ static void ETH_GetMtlRxChannelConfig(const hal_eth_handle_t *heth, uint32_t ch,
   *
   * @retval 0UL             Processing completed for this channel.
   * @retval HAL_ETH_RX_CHANNEL_ID
-  *         Processing of the TX channel was stopped because the TX complete
+  *         Processing of the RX channel was stopped because the RX complete
   *         callback execution failed; the channel can be processed again
   *         later.
   */
+/* Local extension: pending timestamp packet metadata is loaded/stored in the
+ * channel handle. An OWN context descriptor or retrying callback can end this
+ * invocation; neither may discard the already-consumed data descriptor's pbuf. */
 static uint32_t ETH_ExecRxDataHandler(hal_eth_handle_t *heth, uint32_t ch)
 {
   uint32_t output_channel = 0UL;
@@ -6799,11 +6802,11 @@ static uint32_t ETH_ExecRxDataHandler(hal_eth_handle_t *heth, uint32_t ch)
   uint32_t rx_total_used_desc = 0UL;
   uint32_t rx_process_completed = 0UL;
 
-   /* NEW: pending-packet state, used to pair a TSA packet with its following context descriptor */
-  uint8_t pending_valid = 0U;
-  hal_eth_rx_cb_pkt_data_t pending_rx_pkt_data = {0};
-  void *pending_pkt_addr = NULL;
-  uint32_t pending_pkt_size = 0UL;
+  /* Persist across calls when the following context descriptor is not ready. */
+  uint8_t pending_valid = heth->rx_channels[ch].pending_timestamp_valid;
+  hal_eth_rx_cb_pkt_data_t pending_rx_pkt_data = heth->rx_channels[ch].pending_timestamp_data;
+  void *pending_pkt_addr = heth->rx_channels[ch].pending_timestamp_address;
+  uint32_t pending_pkt_size = heth->rx_channels[ch].pending_timestamp_size;
 
   rx_desc_idx = heth->rx_channels[ch].rx_desc_list.built_desc_id;
   rx_total_used_desc = heth->rx_channels[ch].rx_desc_list.buff_in_use;
@@ -6826,8 +6829,7 @@ static uint32_t ETH_ExecRxDataHandler(hal_eth_handle_t *heth, uint32_t ch)
     {
       if ((p_dma_rx_desc->desc3 & ETH_DMA_RX_DESC_WBF_CTXT) != 0UL)
       {
-        /* NEW: if we're holding a packet waiting on its timestamp, this context
-           descriptor is expected to carry it. */
+        /* The pending packet owns the next metadata-only context descriptor. */
         if (pending_valid != 0U)
         {
           pending_rx_pkt_data.timestamp_low  = p_dma_rx_desc->desc0;
@@ -6860,7 +6862,7 @@ static uint32_t ETH_ExecRxDataHandler(hal_eth_handle_t *heth, uint32_t ch)
           ETH_COPY_BITS(rx_pkt_data.status, (HAL_ETH_RX_STATUS_IPCB | HAL_ETH_RX_STATUS_IPV4
                                              | HAL_ETH_RX_STATUS_IPV6), p_dma_rx_desc->desc1);
           ETH_COPY_BITS(rx_pkt_data.status, HAL_ETH_RX_STATUS_ARPNR, p_dma_rx_desc->desc2);
-          ETH_COPY_BITS(rx_pkt_data.status, (HAL_ETH_RX_STATUS_TSA | HAL_ETH_RX_STATUS_TD), p_dma_rx_desc->desc1); /* NEW */
+          ETH_COPY_BITS(rx_pkt_data.status, (HAL_ETH_RX_STATUS_TSA | HAL_ETH_RX_STATUS_TD), p_dma_rx_desc->desc1);
           if ((p_dma_rx_desc->desc3 & HAL_ETH_RX_STATUS_VLAN) != 0UL)
           {
             ETH_COPY_BITS(rx_pkt_data.status, HAL_ETH_RX_STATUS_VLAN, p_dma_rx_desc->desc3);
@@ -6877,8 +6879,7 @@ static uint32_t ETH_ExecRxDataHandler(hal_eth_handle_t *heth, uint32_t ch)
                                            | HAL_ETH_RX_ERROR_GP | HAL_ETH_RX_ERROR_CRC), p_dma_rx_desc->desc3);
         rx_pkt_data.p_data = p_dma_rx_desc->p_app_data;
 
-         /* NEW: if TSA is set, defer firing the callback until we consume the
-           paired context descriptor next. */
+        /* Keep ownership until the paired timestamp context becomes readable. */
         if ((rx_pkt_data.status & HAL_ETH_RX_STATUS_TSA) != 0UL)
         {
           pending_rx_pkt_data = rx_pkt_data;
@@ -6909,6 +6910,10 @@ static uint32_t ETH_ExecRxDataHandler(hal_eth_handle_t *heth, uint32_t ch)
   }
   heth->rx_channels[ch].rx_desc_list.buff_in_use = rx_total_used_desc;
   heth->rx_channels[ch].rx_desc_list.built_desc_id = rx_desc_idx;
+  heth->rx_channels[ch].pending_timestamp_valid = pending_valid;
+  heth->rx_channels[ch].pending_timestamp_data = pending_rx_pkt_data;
+  heth->rx_channels[ch].pending_timestamp_address = pending_pkt_addr;
+  heth->rx_channels[ch].pending_timestamp_size = pending_pkt_size;
   ETH_UpdateRxDesc(heth, ch);
   return output_channel;
 }
@@ -6931,6 +6936,7 @@ static hal_status_t ETH_StartRxChannel(hal_eth_handle_t *heth, uint32_t ch, uint
   ETH_DMA_Channel_TypeDef *p_dma_instance = ETH_DMA_GET_RX_INSTANCE(heth, ch);
 
   /* Build and publish the RX ring before enabling DMA reception. */
+  heth->rx_channels[ch].pending_timestamp_valid = 0;
   ETH_DMARxDescListInit(heth, ch, p_desc_mem, desc_size_byte);
   ETH_DMA_CHX_ENABLE_IT(p_dma_instance, (ETH_DMACIER_NIE | ETH_DMACIER_AIE
                                          | ETH_DMACIER_CDEE | ETH_DMACIER_FBEE
@@ -6971,6 +6977,13 @@ static hal_status_t ETH_StopRxChannel(hal_eth_handle_t *heth, uint32_t ch)
   }
 
   /* Recycle descriptors once channel is stopped. */
+  if (heth->rx_channels[ch].pending_timestamp_valid) {
+    hal_eth_rx_cb_pkt_data_t dropped = heth->rx_channels[ch].pending_timestamp_data;
+    dropped.errors |= HAL_ETH_RX_ERROR_REC;
+    (void)heth->rx_channels[ch].p_rx_complete_cb(heth, ETH_GET_RX_CH_ID(ch),
+      heth->rx_channels[ch].pending_timestamp_address, heth->rx_channels[ch].pending_timestamp_size, dropped);
+    heth->rx_channels[ch].pending_timestamp_valid = 0;
+  }
   ETH_RecycleRxDesc(heth, ch);
   heth->rx_channels[ch].rx_desc_list.p_desc_list_addr = NULL;
   heth->rx_channels[ch].rx_desc_list.total_desc_cnt = 0UL;

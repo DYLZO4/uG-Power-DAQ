@@ -2113,6 +2113,17 @@ typedef struct
   hal_eth_rx_descriptor_list_t      rx_desc_list;          /*!< DMA Channel Rx descriptor wrapper: holds
                                                                 all Rx descriptors
                                                                 list addresses and current descriptor index  */
+  /** @name Local extension: deferred RX timestamp context
+   * @brief Retain packet ownership across separate data-handler calls until the
+   * context descriptor is CPU-owned. Channel start clears it; stop reports the
+   * held packet through the error callback. Recompile all users of this HAL handle.
+   * @{
+   */
+  uint8_t pending_timestamp_valid; /**< A packet is held for a context descriptor/callback retry. */
+  hal_eth_rx_cb_pkt_data_t pending_timestamp_data; /**< Packet status and owning app pbuf. */
+  void *pending_timestamp_address; /**< Held descriptor's payload address. */
+  uint32_t pending_timestamp_size; /**< Held payload size, in bytes. */
+  /** @} */
 
   uint32_t                          rx_buff_size_byte;     /*!< Rx buffers specified in bytes
                                                               The maximum buffer size is limited to 16 Kbytes.

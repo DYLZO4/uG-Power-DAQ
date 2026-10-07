@@ -37,9 +37,8 @@ target_include_directories(${CMAKE_PROJECT_NAME} PUBLIC
 
 target_compile_definitions(${CMAKE_PROJECT_NAME} PUBLIC
   # Add additional defined symbols here
-  # lwIP MQTT: room for one publish per channel (6 x ~250 B) per cycle; lwipopts_user.h is regen-owned
-  MQTT_OUTPUT_RINGBUF_SIZE=2048
-  MQTT_REQ_MAX_IN_FLIGHT=8
+  # lwIP/MQTT buffer sizes live in generated/middleware/lwipopts_user.h (a CubeMX "config"
+  # file: generated once, not overwritten)
 )
 
 target_compile_options(${CMAKE_PROJECT_NAME} PUBLIC

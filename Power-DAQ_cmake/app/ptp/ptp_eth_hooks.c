@@ -84,14 +84,8 @@ bool ptp_eth_try_handle_rx(struct pbuf *first_pbuf, hal_eth_rx_cb_pkt_data_t rx_
 
 void ptp_eth_handle_tx_complete(hal_eth_tx_cb_pkt_data_t tx_pkt_data)
 {
-  if ((tx_pkt_data.status & HAL_ETH_TX_STATUS_TTSS) == 0UL)
-  {
-    printf("TX complete, TTSS not set (status=0x%08lX)\r\n", tx_pkt_data.status);
-    return;
-  }
-
-  PTP_TRACE("TX TS captured: sec=%lu ns=%lu\r\n", tx_pkt_data.timestamp_high, tx_pkt_data.timestamp_low);
-
+  /* Called for every transmitted frame; only PTP frames request a TX timestamp
+   * (data_worker_thread), so check the EtherType before expecting TTSS */
   if (tx_pkt_data.p_data == NULL)
   {
     return;
@@ -101,6 +95,13 @@ void ptp_eth_handle_tx_complete(hal_eth_tx_cb_pkt_data_t tx_pkt_data)
   uint8_t *eth_hdr = (uint8_t *)tx_pbuf->payload;
   if ((tx_pbuf->len >= 14) && (eth_hdr[12] == PTP_ETHERTYPE_HIGH) && (eth_hdr[13] == PTP_ETHERTYPE_LOW))
   {
+    if ((tx_pkt_data.status & HAL_ETH_TX_STATUS_TTSS) == 0UL)
+    {
+      printf("PTP: TX complete but no timestamp (status=0x%08lX)\r\n", tx_pkt_data.status);
+      return;
+    }
+    PTP_TRACE("TX TS captured: sec=%lu ns=%lu\r\n", tx_pkt_data.timestamp_high, tx_pkt_data.timestamp_low);
+
     const uint8_t *ptp_buf = eth_hdr + 14;
     ptp_header_t hdr;
     ptp_parse_header(ptp_buf, &hdr);
