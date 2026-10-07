@@ -61,6 +61,7 @@ typedef struct {
 
   ptp_timestamp_t t1;               /* from Sync (one-step) or Follow_Up (two-step) */
   ptp_timestamp_t t2;               /* RX timestamp of Sync */
+  int64_t sync_correction_ns;       /* Sync + Follow_Up correctionField (TC residence + upstream link delay) */
   ptp_timestamp_t t3;               /* TX timestamp of Delay_Req */
   ptp_timestamp_t t4;               /* receiveTimestamp from Delay_Resp */
   bool t3_valid;
@@ -74,6 +75,7 @@ typedef struct {
   ptp_timestamp_t pdelay_t2;         /* requestReceiptTimestamp from Pdelay_Resp */
   int64_t         pdelay_t3_ns;      /* peer's Pdelay_Resp TX time; ns since one-step derives it from correctionField */
   ptp_timestamp_t pdelay_t4;         /* RX timestamp of Pdelay_Resp */
+  int64_t         pdelay_correction_ns; /* two-step: Pdelay_Resp + Pdelay_Resp_Follow_Up correctionField */
   bool pdelay_t1_valid;
 
   int64_t mean_path_delay_ns;
@@ -129,8 +131,8 @@ err_t ptp_send_pdelay_req(void);
 
 void ptp_slave_handle_pdelay_req_tx(const ptp_header_t *hdr, ptp_timestamp_t t1);
 
-/* t2 is requestReceiptTimestamp, t4 is the local RX timestamp. correction_ns is only used for
- * one-step responses, where it carries the peer's turnaround time (t3 - t2). */
+/* t2 is requestReceiptTimestamp, t4 is the local RX timestamp. correction_ns carries the peer's
+ * turnaround time (one-step) or part of it (two-step, summed with the Follow_Up's correctionField). */
 void ptp_slave_handle_pdelay_resp(const ptp_header_t *hdr, const ptp_timestamp_t *t2,
                                    ptp_timestamp_t t4, const ptp_port_identity_t *requesting_identity,
                                    int64_t correction_ns);
