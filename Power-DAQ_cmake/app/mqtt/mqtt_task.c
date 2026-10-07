@@ -129,9 +129,11 @@ static void mqtt_connection_cb(mqtt_client_t *c, void *arg, mqtt_connection_stat
     if (status == MQTT_CONNECT_ACCEPTED) {
         g_mqtt_stats.connections++;
         printf("MQTT connected\n");
-        static const char online_msg[] = "{\"status\":\"online\"}";
-        if (mqtt_publish(c, TOPIC_HEARTBEAT, online_msg, (u16_t)strlen(online_msg),
-                         1 /* QoS 1 per doc */, 1 /* retain */, mqtt_pub_request_cb, NULL) != ERR_OK) {
+        /* Node health is judged from data age and the per-message sync flag, so there's no
+         * online/offline status topic. Clear the retained message earlier firmware left on the
+         * old heartbeat topic (an empty retained publish deletes it). Remove once no broker
+         * holds one. */
+        if (mqtt_publish(c, TOPIC_LEGACY_HEARTBEAT, "", 0, 1, 1 /* retain */, mqtt_pub_request_cb, NULL) != ERR_OK) {
             g_mqtt_stats.failures++;
         }
     } else {
@@ -264,12 +266,6 @@ void mqtt_task_run(void *pvParameters)
     memset(&ci, 0, sizeof(ci));
     ci.client_id   = MQTT_CLIENT_ID;
     ci.keep_alive  = 60;
-
-    /* Last Will and Testament, published if node disconnects ungracefully */
-    ci.will_topic  = TOPIC_HEARTBEAT;
-    ci.will_msg    = "{\"status\":\"offline\"}";
-    ci.will_qos    = 1;
-    ci.will_retain = 1;
 
     ip_addr_t broker_ip;
     IP4_ADDR(&broker_ip, BROKER_IP_ADDR0, BROKER_IP_ADDR1, BROKER_IP_ADDR2, BROKER_IP_ADDR3);
