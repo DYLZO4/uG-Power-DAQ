@@ -32,7 +32,12 @@
 /* ---- Derived, don't touch ---- */
 #define MQTT_CLIENT_ID     "mqttc-" NODE_ID
 
-#define TOPIC_VOLTAGE      "microgrid/" NODE_ID "/voltage/phase_a"
+#define TOPIC_VOLTAGE_A    "microgrid/" NODE_ID "/voltage/phase_a"
+#define TOPIC_VOLTAGE_B    "microgrid/" NODE_ID "/voltage/phase_b"
+#define TOPIC_VOLTAGE_C    "microgrid/" NODE_ID "/voltage/phase_c"
+#define TOPIC_CURRENT_A    "microgrid/" NODE_ID "/current/phase_a"
+#define TOPIC_CURRENT_B    "microgrid/" NODE_ID "/current/phase_b"
+#define TOPIC_CURRENT_C    "microgrid/" NODE_ID "/current/phase_c"
 #define TOPIC_HEARTBEAT    "microgrid/" NODE_ID "/status/heartbeat"
 
 #endif /* NODE_CONFIG_H */

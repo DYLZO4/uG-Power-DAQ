@@ -98,6 +98,7 @@ void ptp_slave_handle_sync(const ptp_header_t *hdr, const ptp_timestamp_t *origi
 
   g_ptp_slave.sync_seq_id = hdr->sequence_id;
   g_ptp_slave.t2 = t2;
+  g_ptp_slave.sync_correction_ns = hdr->correction_ns;
   g_ptp_slave.master_identity = hdr->source_port_identity;
   g_ptp_slave.domain_number = hdr->domain_number;
 
@@ -129,6 +130,7 @@ void ptp_slave_handle_followup(const ptp_header_t *hdr, const ptp_timestamp_t *p
   if ((g_ptp_slave.state == PTP_SLAVE_WAIT_FOLLOWUP) && (hdr->sequence_id == g_ptp_slave.sync_seq_id))
   {
     g_ptp_slave.t1 = *precise_origin_ts;
+    g_ptp_slave.sync_correction_ns += hdr->correction_ns;
     g_ptp_slave.state = PTP_SLAVE_SYNC_COMPLETE;
 #if PTP_ACTIVE_DELAY_MECHANISM == PTP_DELAY_MECHANISM_P2P
     ptp_slave_p2p_try_offset();
@@ -148,11 +150,11 @@ static void ptp_slave_p2p_try_offset(void)
   {
     int64_t t1_ns = ptp_timestamp_to_ns(&g_ptp_slave.t1);
     int64_t t2_ns = ptp_timestamp_to_ns(&g_ptp_slave.t2);
-    int64_t offset_ns = (t2_ns - t1_ns) - g_ptp_slave.mean_path_delay_ns;
+    int64_t offset_ns = (t2_ns - t1_ns) - g_ptp_slave.mean_path_delay_ns - g_ptp_slave.sync_correction_ns;
 
     ptp_print_signed_ns("PTP offset (P2P) = ", offset_ns);
     ptp_print_time_of_day();
-    ptp_servo_feed(offset_ns);
+    ptp_servo_feed(offset_ns, t1_ns);
   }
   else
   {
@@ -299,7 +301,7 @@ void ptp_slave_handle_delay_resp(const ptp_header_t *hdr, const ptp_timestamp_t 
       ptp_print_signed_ns("PTP path_delay (E2E) = ", delay_ns);
       ptp_print_time_of_day();
 
-      ptp_servo_feed(offset_ns);
+      ptp_servo_feed(offset_ns, t1_ns);
 
       g_ptp_slave.state = PTP_SLAVE_IDLE;
     }
@@ -357,8 +359,8 @@ static void ptp_slave_pdelay_finalize(void)
   int64_t t3_ns = g_ptp_slave.pdelay_t3_ns;
   int64_t t4_ns = ptp_timestamp_to_ns(&g_ptp_slave.pdelay_t4);
 
-  /* correctionField of a two-step Follow_Up is ignored, same as E2E */
-  g_ptp_slave.mean_path_delay_ns = ((t4_ns - t1_ns) - (t3_ns - t2_ns)) / 2;
+  g_ptp_slave.mean_path_delay_ns =
+      ((t4_ns - t1_ns) - (t3_ns - t2_ns) - g_ptp_slave.pdelay_correction_ns) / 2;
   g_ptp_slave.mean_path_delay_valid = true;
 
   ptp_print_signed_ns("PTP path_delay (P2P) = ", g_ptp_slave.mean_path_delay_ns);
@@ -498,6 +500,7 @@ void ptp_slave_handle_pdelay_resp(const ptp_header_t *hdr, const ptp_timestamp_t
 
     if (hdr->flags & PTP_FLAG_TWO_STEP)
     {
+      g_ptp_slave.pdelay_correction_ns = correction_ns;
       g_ptp_slave.pdelay_state = PTP_PDELAY_WAIT_RESP_FOLLOWUP;
       printf("PTP: Pdelay_Resp seq=%u two-step, waiting for Pdelay_Resp_Follow_Up\r\n",
              hdr->sequence_id);
@@ -507,6 +510,7 @@ void ptp_slave_handle_pdelay_resp(const ptp_header_t *hdr, const ptp_timestamp_t
       /* One-step: correctionField carries the peer's turnaround time (t3 - t2) */
       int64_t t2_ns = ptp_timestamp_to_ns(&g_ptp_slave.pdelay_t2);
       g_ptp_slave.pdelay_t3_ns = t2_ns + correction_ns;
+      g_ptp_slave.pdelay_correction_ns = 0;
       printf("PTP: Pdelay_Resp seq=%u one-step, derived t3 from correctionField\r\n",
              hdr->sequence_id);
       ptp_slave_pdelay_finalize();
@@ -539,6 +543,7 @@ void ptp_slave_handle_pdelay_resp_followup(const ptp_header_t *hdr, const ptp_ti
       (hdr->sequence_id == g_ptp_slave.pending_pdelay_req_seq))
   {
     g_ptp_slave.pdelay_t3_ns = ptp_timestamp_to_ns(t3);
+    g_ptp_slave.pdelay_correction_ns += hdr->correction_ns;
     ptp_slave_pdelay_finalize();
   }
   else

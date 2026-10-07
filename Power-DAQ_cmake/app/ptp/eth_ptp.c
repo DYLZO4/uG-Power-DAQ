@@ -1,10 +1,17 @@
 // eth_ptp.c
 #include "eth_ptp.h"
-#include "stm32c5xx_hal.h"
+#include "stm32_hal.h"
 #include "stdio.h"
 
 #define PTP_SSINC_NS    20u
 #define PTP_ADDEND_INIT 0x80000000u
+
+/* PPS output: 1 Hz, 100 ms high. Interval and width are counted in PTP clock ticks (SSINC),
+ * so the pulses follow the disciplined clock. */
+#define PTP_PPS_WIDTH_NS          100000000u
+#define PTP_PPS_CMD_START_TRAIN   0x2u
+#define PTP_PPS_CMD_STOP_NOW      0x5u
+#define PTP_PPS_TRGTMOD_PPS_ONLY  0x3u   /* target time drives PPS only, no interrupt */
 
 #define PTP_MCAST_MACA1LR   0x00191B01u   /* bytes 0-3: 01:1B:19:00 */
 #define PTP_MCAST_MACA1HR   0x00000000u   /* bytes 4-5: 00:00 */
@@ -12,6 +19,21 @@
 /* Peer-delay multicast (01:80:C2:00:00:0E), Pdelay messages only */
 #define PTP_MCAST_MACA2LR   0x00C28001u   /* bytes 0-3: 01:80:C2:00 */
 #define PTP_MCAST_MACA2HR   0x00000E00u   /* bytes 4-5: 00:0E */
+
+/* PB5 = ETH1_PPS_OUT (AF10). Until ptp_pps_start() the PPS block is in its reset fixed mode:
+ * a one-tick pulse each second of the unsynchronised clock. */
+static void ptp_pps_init_pin(void)
+{
+    hal_gpio_config_t gpio_config;
+
+    HAL_RCC_GPIOB_EnableClock();
+    gpio_config.mode        = HAL_GPIO_MODE_ALTERNATE;
+    gpio_config.output_type = HAL_GPIO_OUTPUT_PUSHPULL;
+    gpio_config.pull        = HAL_GPIO_PULL_NO;
+    gpio_config.speed       = HAL_GPIO_SPEED_FREQ_VERY_HIGH;
+    gpio_config.alternate   = HAL_GPIO_AF_10;
+    HAL_GPIO_Init(HAL_GPIOB, HAL_GPIO_PIN_5, &gpio_config);
+}
 
 /* PTP core init sequence per RM0522 p.2239 */
 void ptp_core_init(void)
@@ -54,14 +76,26 @@ void ptp_core_init(void)
     ETH1->MACTSCR |= ETH_MACTSCR_TSINIT;
     while (ETH1->MACTSCR & ETH_MACTSCR_TSINIT) { }   /* self-clears when done */
 
+    ptp_pps_init_pin();
+
     /* 9. MAC RX/TX is enabled by ETH bring-up */
     // ETH1->MACCR |= ETH_MACCR_RE | ETH_MACCR_TE;
 }
 
 void ptp_read_time(uint32_t *seconds, uint32_t *nanoseconds)
 {
-    *seconds     = ETH1->MACSTSR;
-    *nanoseconds = ETH1->MACSTNR;
+    uint32_t sec;
+    uint32_t ns;
+
+    /* Re-read if seconds rolled over between the two reads, else the result is off by 1 s */
+    do
+    {
+        sec = ETH1->MACSTSR;
+        ns  = ETH1->MACSTNR & ETH_MACSTNR_TSSS_Msk;
+    } while (sec != ETH1->MACSTSR);
+
+    *seconds     = sec;
+    *nanoseconds = ns;
 }
 
 /* Prints PTP time as HH:MM:SS.ns for debugging. PTP seconds are TAI (~37 s ahead of UTC). */
@@ -104,4 +138,33 @@ void ptp_step_time(int64_t offset_ns)
 
   ETH1->MACTSCR |= ETH_MACTSCR_TSUPDT;
   while (ETH1->MACTSCR & ETH_MACTSCR_TSUPDT) { }
+}
+
+/* Arms a 1 Hz pulse train starting on a whole second 2 s from now. The train counts ticks and
+ * doesn't follow a step of the system time, so call this again after every ptp_step_time(). */
+void ptp_pps_start(void)
+{
+  /* Stop a running train first; only valid in flexible mode (PPSEN0), else the command
+   * field is the fixed-mode frequency select */
+  if (ETH1->MACPPSCR & ETH_MACPPSCR_PPSEN0_Msk)
+  {
+    ETH1->MACPPSCR = (ETH1->MACPPSCR & ~ETH_MACPPSCR_PPSCMD_Msk) | PTP_PPS_CMD_STOP_NOW;
+    for (uint32_t i = 0; (i < 100000u) && (ETH1->MACPPSCR & ETH_MACPPSCR_PPSCMD_Msk); i++) { }
+  }
+
+  /* Register values are (ticks - 1) */
+  ETH1->MACPPSIR = (1000000000u / PTP_SSINC_NS) - 1u;
+  ETH1->MACPPSWR = (PTP_PPS_WIDTH_NS / PTP_SSINC_NS) - 1u;
+
+  uint32_t sec, ns;
+  ptp_read_time(&sec, &ns);
+  while (ETH1->MACPPSTTNR & ETH_MACPPSTTNR_TRGTBUSY0_Msk) { }
+  ETH1->MACPPSTTSR = sec + 2u;
+  ETH1->MACPPSTTNR = 0u;
+
+  ETH1->MACPPSCR = ETH_MACPPSCR_PPSEN0_Msk
+                 | (PTP_PPS_TRGTMOD_PPS_ONLY << ETH_MACPPSCR_TRGTMODSEL0_Pos)
+                 | PTP_PPS_CMD_START_TRAIN;
+
+  printf("PTP: PPS armed, first edge at sec=%lu\r\n", (unsigned long)(sec + 2u));
 }
