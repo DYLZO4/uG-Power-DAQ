@@ -50,6 +50,7 @@ static void ptp_servo_step(int64_t offset_ns)
   g_ptp_servo.addend_correction = (int32_t)(g_ptp_servo.integral_accum / PTP_SERVO_KI_DEN);
   ptp_set_addend(g_ptp_servo.nominal_addend + (uint32_t)g_ptp_servo.addend_correction);
   ptp_print_signed_ns("PTP servo: STEP applied, offset was ", offset_ns);
+  ptp_pps_start();
 }
 
 /* Restart the frequency estimate from this sample, with the addend back at nominal */
