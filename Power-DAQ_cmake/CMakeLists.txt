@@ -41,6 +41,21 @@ target_compile_definitions(${CMAKE_PROJECT_NAME} PUBLIC
   # file: generated once, not overwritten)
 )
 
+# Sampling layout at boot: six = VA..VC + IA..IC; backend = also raw VN/IN; mcu = also subtract
+# interpolated VN from the phase voltages on the MCU
+set(DAQ_SHIELD_PROFILE "six" CACHE STRING "Shield sampling: six, backend or mcu")
+set_property(CACHE DAQ_SHIELD_PROFILE PROPERTY STRINGS six backend mcu)
+if(DAQ_SHIELD_PROFILE STREQUAL "six")
+  set(DAQ_BOOT_NEUTRAL_MODE 0)
+elseif(DAQ_SHIELD_PROFILE STREQUAL "backend")
+  set(DAQ_BOOT_NEUTRAL_MODE 1)
+elseif(DAQ_SHIELD_PROFILE STREQUAL "mcu")
+  set(DAQ_BOOT_NEUTRAL_MODE 2)
+else()
+  message(FATAL_ERROR "DAQ_SHIELD_PROFILE must be six, backend or mcu")
+endif()
+target_compile_definitions(${CMAKE_PROJECT_NAME} PUBLIC DAQ_BOOT_NEUTRAL_MODE=${DAQ_BOOT_NEUTRAL_MODE})
+
 target_compile_options(${CMAKE_PROJECT_NAME} PUBLIC
   # Add additional compiler flags here
   -O2
