@@ -6,12 +6,21 @@
 bool ptp_eth_try_handle_rx(struct pbuf *first_pbuf, hal_eth_rx_cb_pkt_data_t rx_pkt_data)
 {
   uint8_t *eth_hdr = (uint8_t *)first_pbuf->payload;
-  if (!((first_pbuf->len >= 14) && (eth_hdr[12] == PTP_ETHERTYPE_HIGH) && (eth_hdr[13] == PTP_ETHERTYPE_LOW)))
+  uint16_t type_off = 12;
+
+  /* Skip a single 802.1Q tag (Power Profile masters and PTP switches send tagged event messages) */
+  if ((first_pbuf->len >= 18) && (eth_hdr[12] == 0x81U) && (eth_hdr[13] == 0x00U))
+  {
+    type_off = 16;
+  }
+
+  if (!((first_pbuf->len >= type_off + 2U) && (eth_hdr[type_off] == PTP_ETHERTYPE_HIGH) &&
+        (eth_hdr[type_off + 1U] == PTP_ETHERTYPE_LOW)))
   {
     return false;
   }
 
-  const uint8_t *ptp_buf = eth_hdr + 14;
+  const uint8_t *ptp_buf = eth_hdr + type_off + 2U;
   ptp_header_t hdr;
   ptp_parse_header(ptp_buf, &hdr);
 
