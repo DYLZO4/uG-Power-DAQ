@@ -3,8 +3,13 @@
 #include "stm32_hal.h"
 #include "stdio.h"
 
+/* Subsecond increment per accumulator overflow. The addend sets the overflow rate to 1/SSINC = 50 MHz,
+ * so the PTP kernel clock must be at least 50 MHz. */
 #define PTP_SSINC_NS    20u
-#define PTP_ADDEND_INIT 0x80000000u
+
+/* Polls of a self-clearing MACTSCR/MACPPSTTNR bit before giving up. Updates take a few PTP clock
+ * cycles; this is milliseconds at 100 MHz, so it only trips if the hardware is stuck. */
+#define PTP_UPDATE_MAX_POLLS 100000u
 
 /* PPS output: 1 Hz, 100 ms high. Interval and width are counted in PTP clock ticks (SSINC),
  * so the pulses follow the disciplined clock. */
@@ -19,6 +24,23 @@
 /* Peer-delay multicast (01:80:C2:00:00:0E), Pdelay messages only */
 #define PTP_MCAST_MACA2LR   0x00C28001u   /* bytes 0-3: 01:80:C2:00 */
 #define PTP_MCAST_MACA2HR   0x00000E00u   /* bytes 4-5: 00:0E */
+
+static uint32_t ptp_nominal_addend;
+uint32_t g_ptp_update_timeouts;
+
+/* Waits for the self-clearing bit(s) in mask; false (and counted) if they never clear */
+static bool ptp_wait_clear(volatile uint32_t *reg, uint32_t mask)
+{
+  for (uint32_t i = 0; i < PTP_UPDATE_MAX_POLLS; i++)
+  {
+    if ((*reg & mask) == 0u)
+    {
+      return true;
+    }
+  }
+  g_ptp_update_timeouts++;
+  return false;
+}
 
 /* PB5 = ETH1_PPS_OUT (AF10). Until ptp_pps_start() the PPS block is in its reset fixed mode:
  * a one-tick pulse each second of the unsynchronised clock. */
@@ -38,6 +60,19 @@ static void ptp_pps_init_pin(void)
 /* PTP core init sequence per RM0522 p.2239 */
 void ptp_core_init(void)
 {
+    /* addend = 2^32 * (50 MHz / f_ptp): 2^31 at 100 MHz. Derived from the clock tree so a SYSCLK
+     * change doesn't silently make the counter run fast or slow. */
+    uint32_t ref_hz = HAL_RCC_ETH1PTP_GetKernelClkFreq();
+    if (ref_hz < (1000000000u / PTP_SSINC_NS))
+    {
+        printf("PTP: kernel clock %lu Hz is below %lu Hz, timestamping disabled\r\n",
+               (unsigned long)ref_hz, (unsigned long)(1000000000u / PTP_SSINC_NS));
+        return;
+    }
+    ptp_nominal_addend = (uint32_t)(((uint64_t)1u << 32) * (1000000000u / PTP_SSINC_NS) / ref_hz);
+    printf("PTP: kernel clock %lu Hz, nominal addend 0x%08lX\r\n",
+           (unsigned long)ref_hz, (unsigned long)ptp_nominal_addend);
+
     /* 1. Mask the Timestamp Trigger interrupt (bit 12 of MACIER) */
     ETH1->MACIER &= ~ETH_MACIER_TSIE;
 
@@ -55,15 +90,15 @@ void ptp_core_init(void)
     ETH1->MACA2LR = PTP_MCAST_MACA2LR;
     ETH1->MACA2HR = PTP_MCAST_MACA2HR | ETH_MACA2HR_AE;
 
-    /* 3. Program subsecond increment based on PTP clock (100 MHz -> 20 ns/tick) */
+    /* 3. Program subsecond increment (20 ns per addend overflow) */
     ETH1->MACSSIR = (PTP_SSINC_NS << ETH_MACSSIR_SSINC_Pos);
 
     /* 4. Fine correction: program Addend, trigger update */
-    ETH1->MACTSAR = PTP_ADDEND_INIT;
+    ETH1->MACTSAR = ptp_nominal_addend;
     ETH1->MACTSCR |= ETH_MACTSCR_TSADDREG;
 
     /* 5. Wait for the addend update to complete */
-    while (ETH1->MACTSCR & ETH_MACTSCR_TSADDREG) { }
+    (void)ptp_wait_clear(&ETH1->MACTSCR, ETH_MACTSCR_TSADDREG);
 
     /* 6. Select Fine Update method */
     ETH1->MACTSCR |= ETH_MACTSCR_TSCFUPDT;
@@ -74,7 +109,7 @@ void ptp_core_init(void)
 
     /* 8. Latch the initial time - counter starts running here */
     ETH1->MACTSCR |= ETH_MACTSCR_TSINIT;
-    while (ETH1->MACTSCR & ETH_MACTSCR_TSINIT) { }   /* self-clears when done */
+    (void)ptp_wait_clear(&ETH1->MACTSCR, ETH_MACTSCR_TSINIT);   /* self-clears when done */
 
     ptp_pps_init_pin();
 
@@ -115,29 +150,47 @@ void ptp_print_time_of_day(void)
 
 uint32_t ptp_get_nominal_addend(void)
 {
-  return PTP_ADDEND_INIT;
+  return ptp_nominal_addend;
 }
 
-void ptp_set_addend(uint32_t addend)
+bool ptp_set_addend(uint32_t addend)
 {
+  /* A previous update still in flight would make this write ambiguous */
+  if (!ptp_wait_clear(&ETH1->MACTSCR, ETH_MACTSCR_TSADDREG))
+  {
+    return false;
+  }
   ETH1->MACTSAR = addend;
   ETH1->MACTSCR |= ETH_MACTSCR_TSADDREG;
-  while (ETH1->MACTSCR & ETH_MACTSCR_TSADDREG) { }
+  return ptp_wait_clear(&ETH1->MACTSCR, ETH_MACTSCR_TSADDREG);
 }
 
 /* Steps the hardware clock by offset_ns (can be negative). One-shot coarse correction. */
-void ptp_step_time(int64_t offset_ns)
+bool ptp_step_time(int64_t offset_ns)
 {
-  uint64_t abs_ns = (offset_ns < 0) ? (uint64_t)(-offset_ns) : (uint64_t)offset_ns;
+  /* Negate in unsigned so INT64_MIN doesn't overflow */
+  uint64_t abs_ns = (offset_ns < 0) ? (0u - (uint64_t)offset_ns) : (uint64_t)offset_ns;
   uint32_t sec = (uint32_t)(abs_ns / 1000000000ULL);
   uint32_t ns  = (uint32_t)(abs_ns % 1000000000ULL);
 
+  if (offset_ns < 0)
+  {
+    /* Digital rollover subtract: the MAC adds the fields, so seconds go in as 2^32 - sec and
+     * nanoseconds as 1e9 - ns, with ADDSUB set. Same encoding as Linux stmmac
+     * (stmmac_hwtstamp.c adjust_systime). Writing the plain magnitude with ADDSUB is wrong. */
+    sec = 0u - sec;
+    ns  = 1000000000u - ns;
+  }
+
+  if (!ptp_wait_clear(&ETH1->MACTSCR, ETH_MACTSCR_TSUPDT))
+  {
+    return false;
+  }
   ETH1->MACSTSUR = sec;
-  /* ADDSUB assumed at bit 31 (Synopsys convention), not confirmed in RM0522 */
-  ETH1->MACSTNUR = ns | (offset_ns < 0 ? (1UL << 31) : 0UL);
+  ETH1->MACSTNUR = ns | (offset_ns < 0 ? ETH_MACSTNUR_ADDSUB : 0u);
 
   ETH1->MACTSCR |= ETH_MACTSCR_TSUPDT;
-  while (ETH1->MACTSCR & ETH_MACTSCR_TSUPDT) { }
+  return ptp_wait_clear(&ETH1->MACTSCR, ETH_MACTSCR_TSUPDT);
 }
 
 /* Arms a 1 Hz pulse train starting on a whole second 2 s from now. The train counts ticks and
@@ -149,7 +202,7 @@ void ptp_pps_start(void)
   if (ETH1->MACPPSCR & ETH_MACPPSCR_PPSEN0_Msk)
   {
     ETH1->MACPPSCR = (ETH1->MACPPSCR & ~ETH_MACPPSCR_PPSCMD_Msk) | PTP_PPS_CMD_STOP_NOW;
-    for (uint32_t i = 0; (i < 100000u) && (ETH1->MACPPSCR & ETH_MACPPSCR_PPSCMD_Msk); i++) { }
+    (void)ptp_wait_clear(&ETH1->MACPPSCR, ETH_MACPPSCR_PPSCMD_Msk);
   }
 
   /* Register values are (ticks - 1) */
@@ -158,7 +211,11 @@ void ptp_pps_start(void)
 
   uint32_t sec, ns;
   ptp_read_time(&sec, &ns);
-  while (ETH1->MACPPSTTNR & ETH_MACPPSTTNR_TRGTBUSY0_Msk) { }
+  if (!ptp_wait_clear(&ETH1->MACPPSTTNR, ETH_MACPPSTTNR_TRGTBUSY0_Msk))
+  {
+    printf("PTP: PPS target time busy, not armed\r\n");
+    return;
+  }
   ETH1->MACPPSTTSR = sec + 2u;
   ETH1->MACPPSTTNR = 0u;
 

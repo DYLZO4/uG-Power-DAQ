@@ -8,8 +8,11 @@
 #define PTP_SERVO_STEP_THRESHOLD_NS   1000000LL   /* 1 ms */
 
 /* Gains put both closed-loop poles at ~0.75 for a 1 s Sync interval: Kp = (1-p^2)/g, Ki = (1-p)^2/g,
- * g = 1e9/2^31 ns/s per addend unit. Slower poles filter timestamp noise better but lag
- * temperature-driven oscillator drift; 0.75 balances the two. */
+ * g = 1e9/nominal_addend ns/s per addend unit. Slower poles filter timestamp noise better but lag
+ * temperature-driven oscillator drift; 0.75 balances the two.
+ * KP/KI below are tuned for nominal_addend = 2^31 (100 MHz PTP clock) and are scaled by
+ * nominal_addend/2^31 at runtime, so the poles stay put if the PTP clock frequency changes. */
+#define PTP_SERVO_TUNED_ADDEND   (1LL << 31)
 
 /* Proportional gain: p_term = -offset_ns * KP_NUM / KP_DEN.
  * Increase: more damping, less oscillation; too high amplifies measurement noise.
@@ -23,9 +26,9 @@
 #define PTP_SERVO_KI_NUM   2
 #define PTP_SERVO_KI_DEN   15LL
 
-/* Clamp on the integral (anti-windup) and on the P+I total, ~0.8% of nominal addend.
+/* Clamp on the integral (anti-windup) and on the P+I total, 1/128 (~0.8%) of nominal addend.
  * Limits how far a bad measurement can push the addend. */
-#define PTP_SERVO_MAX_CORRECTION   ((int32_t)0x01000000)
+#define PTP_SERVO_MAX_CORRECTION   ((int32_t)(g_ptp_servo.nominal_addend >> 7))
 #define PTP_SERVO_MAX_INTEGRAL     ((int64_t)PTP_SERVO_MAX_CORRECTION * PTP_SERVO_KI_DEN)
 
 /* Master-time baseline for the startup frequency estimate. Estimate error ~ timestamp jitter / baseline.
@@ -119,9 +122,12 @@ void ptp_servo_feed(int64_t offset_ns, int64_t master_time_ns)
   }
   else
   {
-    int32_t p_term = (int32_t)(-(offset_ns) * PTP_SERVO_KP_NUM / PTP_SERVO_KP_DEN);
+    /* |offset| <= step threshold (1e6) here, so offset * gain * nominal_addend fits in int64 */
+    int64_t nominal = (int64_t)g_ptp_servo.nominal_addend;
+    int32_t p_term = (int32_t)(-(offset_ns) * PTP_SERVO_KP_NUM * nominal
+                               / (PTP_SERVO_KP_DEN * PTP_SERVO_TUNED_ADDEND));
 
-    g_ptp_servo.integral_accum += -(offset_ns) * PTP_SERVO_KI_NUM;
+    g_ptp_servo.integral_accum += -(offset_ns) * PTP_SERVO_KI_NUM * nominal / PTP_SERVO_TUNED_ADDEND;
     if (g_ptp_servo.integral_accum > PTP_SERVO_MAX_INTEGRAL)
     {
       g_ptp_servo.integral_accum = PTP_SERVO_MAX_INTEGRAL;
