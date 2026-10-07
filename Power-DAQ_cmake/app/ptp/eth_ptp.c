@@ -5,12 +5,10 @@
 #include "FreeRTOS.h"
 #include "task.h"
 
-/* Subsecond increment per accumulator overflow. The addend sets the overflow rate to 1/SSINC = 50 MHz,
- * so the PTP kernel clock must be at least 50 MHz. */
+/* Added per addend overflow, which the addend sets to 50 MHz: the PTP clock must be >= 50 MHz */
 #define PTP_SSINC_NS    20u
 
-/* Polls of a self-clearing MACTSCR/MACPPSTTNR bit before giving up. Updates take a few PTP clock
- * cycles; this is milliseconds at 100 MHz, so it only trips if the hardware is stuck. */
+/* Updates take a few PTP clock cycles; this many polls only runs out if the hardware is stuck */
 #define PTP_UPDATE_MAX_POLLS 100000u
 
 /* PPS output: 1 Hz, 100 ms high. Interval and width are counted in PTP clock ticks (SSINC),
@@ -30,11 +28,10 @@
 static uint32_t ptp_nominal_addend;
 uint32_t g_ptp_update_timeouts;
 
-/* State for ptp_clock_snapshot(). The DAQ converts TIM2 ticks to PTP time using the addend,
- * which is only valid for samples taken after the last rate/phase change, so every completed
- * change records the TIM2 count at which it took effect. ptp_changing is set across each
- * register update so a reader that preempts it sees the snapshot as invalid instead of
- * pairing the old addend with the new time (or vice versa). */
+/* For ptp_clock_snapshot(). The DAQ maps TIM2 ticks to PTP time with the addend, which only holds
+ * since the last rate/phase change, so each change records the TIM2 count it took effect at.
+ * ptp_changing spans each register update so a preempting reader gets "invalid" rather than the
+ * old addend paired with the new time. */
 static volatile bool ptp_clock_ready;
 static volatile bool ptp_changing;
 static uint32_t ptp_current_addend;
@@ -89,8 +86,7 @@ static void ptp_pps_init_pin(void)
 /* PTP core init sequence per RM0522 p.2239 */
 void ptp_core_init(void)
 {
-    /* addend = 2^32 * (50 MHz / f_ptp): 2^31 at 100 MHz. Derived from the clock tree so a SYSCLK
-     * change doesn't silently make the counter run fast or slow. */
+    /* addend = 2^32 * 50 MHz / f_ptp (2^31 at 100 MHz) */
     uint32_t ref_hz = HAL_RCC_ETH1PTP_GetKernelClkFreq();
     if (ref_hz < (1000000000u / PTP_SSINC_NS))
     {
@@ -235,9 +231,8 @@ bool ptp_step_time(int64_t offset_ns)
 
   if (offset_ns < 0)
   {
-    /* Digital rollover subtract: the MAC adds the fields, so seconds go in as 2^32 - sec and
-     * nanoseconds as 1e9 - ns, with ADDSUB set. Same encoding as Linux stmmac
-     * (stmmac_hwtstamp.c adjust_systime). Writing the plain magnitude with ADDSUB is wrong. */
+    /* Digital rollover subtract: 2^32 - sec and 1e9 - ns with ADDSUB set, as Linux stmmac does
+     * (stmmac_hwtstamp.c adjust_systime) */
     sec = 0u - sec;
     ns  = 1000000000u - ns;
   }
@@ -267,8 +262,7 @@ bool ptp_clock_snapshot(ptp_clock_snapshot_t *snap)
   snap->changed_timer_tick = ptp_changed_timer_tick;
   snap->change_age_ms = (uint32_t)(xTaskGetTickCount() - ptp_changed_rtos_tick) * portTICK_PERIOD_MS;
 
-  /* Seconds/ns/seconds, at most 3 tries: bounded, unlike ptp_read_time(), since the DAQ calls
-   * this inside a critical section */
+  /* At most 3 tries, unlike ptp_read_time(): the DAQ calls this in a critical section */
   uint32_t sec = 0u, ns = 0u, again = 1u;
   for (unsigned i = 0; i < 3u; i++)
   {
@@ -286,8 +280,7 @@ bool ptp_clock_snapshot(ptp_clock_snapshot_t *snap)
 
 void ptp_capture_restarted(void)
 {
-  /* TIM2 restarted from 0: older markers are meaningless, so treat the change as having happened
-   * at the restart, and age it from now */
+  /* Older markers refer to the previous TIM2 run: treat the restart itself as the last change */
   ptp_changed_timer_tick = 0u;
   ptp_changed_rtos_tick = xTaskGetTickCount();
 }

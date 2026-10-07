@@ -84,8 +84,7 @@ bool ptp_eth_try_handle_rx(struct pbuf *first_pbuf, hal_eth_rx_cb_pkt_data_t rx_
 
 void ptp_eth_handle_tx_complete(hal_eth_tx_cb_pkt_data_t tx_pkt_data)
 {
-  /* Called for every transmitted frame; only PTP frames request a TX timestamp
-   * (data_worker_thread), so check the EtherType before expecting TTSS */
+  /* Only PTP frames request a TX timestamp, so check the EtherType before expecting TTSS */
   if (tx_pkt_data.p_data == NULL)
   {
     return;

@@ -36,11 +36,8 @@
  * Increase: more accurate pre-load, slower first lock. Decrease: faster lock, larger residual for the PI loop. */
 #define PTP_SERVO_FREQ_EST_BASELINE_NS   4000000000LL   /* 4 s */
 
-/* Lock indication for consumers of the time (ptp_servo_is_locked), not loop control.
- * Threshold: steady-state offsets through the FS switch are within ~+/-100 ns, so 1 us is
- * clearly "tracking" while still well under one 30 kHz sample period (33 us).
- * Count: consecutive good offsets needed, so the first PI updates after a step don't count.
- * Stale: no Sync for this long (3 missed at 1 Hz) and the time is no longer being disciplined. */
+/* ptp_servo_is_locked() only, not loop control. Steady state through the FS switch is ~+/-100 ns,
+ * so 1 us is clearly tracking yet well under one 30 kHz sample (33 us). */
 #define PTP_SERVO_LOCK_THRESHOLD_NS   1000LL
 #define PTP_SERVO_LOCK_COUNT          8u
 #define PTP_SERVO_STALE_MS            3000u
@@ -91,7 +88,6 @@ void ptp_servo_feed(int64_t offset_ns, int64_t master_time_ns)
 
   g_ptp_servo.last_offset_ns = offset_ns;
   g_ptp_servo.last_feed_tick = xTaskGetTickCount();
-  /* Only PI-loop samples count towards lock; estimation and steps reset it */
   if ((g_ptp_servo.state == PTP_SERVO_LOCKED) && (abs_offset < PTP_SERVO_LOCK_THRESHOLD_NS))
   {
     if (g_ptp_servo.lock_count < PTP_SERVO_LOCK_COUNT)

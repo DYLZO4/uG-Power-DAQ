@@ -35,8 +35,7 @@ struct netif gnetif;
 
 int __io_putchar(int ch) // Enables printf() to be used with UART2
 {
-    /* One byte takes ~87 us at 115200; 2 ms only expires if the UART is stuck, so a print
-     * can't hang its task forever (was HAL_MAX_DELAY) */
+    /* A byte takes ~87 us at 115200: 2 ms only expires if the UART is stuck */
     HAL_UART_Transmit(mx_usart2_uart_gethandle(), (uint8_t *)&ch, 1, 2); 
     return ch;
 }

@@ -22,7 +22,7 @@
 #include "mqtt_task.h"
 
 /* Private define ------------------------------------------------------------*/
-#define DAQTask_stack_size  1024U   /* local edit (was 512): DAQ processing + snapshot */
+#define DAQTask_stack_size  1024U   /* local edit */
 #define MQTTTask_stack_size  1024U
 
 /* Private typedef -----------------------------------------------------------*/
@@ -48,7 +48,7 @@ int32_t app_synctasks_init (void)
 {
   BaseType_t ret;
 
-  /* Local edit: DAQ queues and packet pool must exist before the DAQ/MQTT tasks run */
+  /* Local edit: queues and packet pool before the tasks that use them */
   if (!daq_pipeline_init())
   {
       return -1;

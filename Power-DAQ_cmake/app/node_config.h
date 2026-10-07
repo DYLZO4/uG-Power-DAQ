@@ -40,8 +40,7 @@
 #define TOPIC_CURRENT_C    "microgrid/" NODE_ID "/current/phase_c"
 /* No longer published; only cleared on connect (see mqtt_connection_cb) */
 #define TOPIC_LEGACY_HEARTBEAT "microgrid/" NODE_ID "/status/heartbeat"
-/* Raw binary DAQ2 packets, only published when built with MQTT_PUBLISH_DAQ2=ON. Deliberately
- * outside microgrid/#: the historian's Telegraf subscribes there with a JSON parser. */
+/* Only with MQTT_PUBLISH_DAQ2. Outside microgrid/#, where Telegraf expects JSON. */
 #define TOPIC_DAQ2         "daq2/" NODE_ID "/samples"
 
 #endif /* NODE_CONFIG_H */

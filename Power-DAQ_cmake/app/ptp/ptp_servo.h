@@ -18,9 +18,9 @@ typedef struct {
   uint32_t nominal_addend;
   int32_t addend_correction;   /* P + I, clamped, applied on top of nominal */
   int64_t integral_accum;      /* addend units x PTP_SERVO_KI_DEN, so sub-unit steps aren't truncated */
-  int64_t last_offset_ns;      /* most recent measurement, for diagnostics */
+  int64_t last_offset_ns;
   uint32_t lock_count;         /* consecutive PI-loop offsets inside PTP_SERVO_LOCK_THRESHOLD_NS */
-  TickType_t last_feed_tick;   /* RTOS tick of the last feed, for staleness */
+  TickType_t last_feed_tick;
 } ptp_servo_t;
 
 extern ptp_servo_t g_ptp_servo;
@@ -32,9 +32,8 @@ void ptp_servo_init(void);
  * timestamp (t1) of the same Sync, used as the time base for the frequency estimate. */
 void ptp_servo_feed(int64_t offset_ns, int64_t master_time_ns);
 
-/* True when the PI loop is running, the last PTP_SERVO_LOCK_COUNT offsets were all within
- * PTP_SERVO_LOCK_THRESHOLD_NS, and a Sync arrived in the last PTP_SERVO_STALE_MS.
- * Used to flag DAQ timestamps as trustworthy; not used by the loop itself. */
+/* PI loop running, last PTP_SERVO_LOCK_COUNT offsets within PTP_SERVO_LOCK_THRESHOLD_NS, and a
+ * Sync within PTP_SERVO_STALE_MS. Flags DAQ timestamps; the loop doesn't use it. */
 bool ptp_servo_is_locked(void);
 
 #endif /* PTP_SERVO_H */

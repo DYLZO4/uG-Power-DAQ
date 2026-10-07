@@ -1,7 +1,6 @@
-/* FreeRTOS fault hooks (configCHECK_FOR_STACK_OVERFLOW = 2, configUSE_MALLOC_FAILED_HOOK = 1).
- * Both halt rather than limp on with a corrupted stack or a NULL the caller didn't check.
- * Nothing here prints or allocates: the stack may already be damaged. Read g_rtos_fault and
- * g_rtos_fault_task in the debugger to see what happened. */
+/* FreeRTOS stack-overflow and malloc-failed hooks: halt rather than run on with a corrupted
+ * stack or an unchecked NULL. No printing or allocation, since the stack may be damaged; read
+ * g_rtos_fault and g_rtos_fault_task in the debugger. */
 #include "FreeRTOS.h"
 #include "task.h"
 #include "stm32c5xx.h"

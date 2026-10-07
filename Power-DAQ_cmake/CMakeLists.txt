@@ -37,8 +37,7 @@ target_include_directories(${CMAKE_PROJECT_NAME} PUBLIC
 
 target_compile_definitions(${CMAKE_PROJECT_NAME} PUBLIC
   # Add additional defined symbols here
-  # lwIP/MQTT buffer sizes live in generated/middleware/lwipopts_user.h (a CubeMX "config"
-  # file: generated once, not overwritten)
+  # lwIP/MQTT buffer sizes are in generated/middleware/lwipopts_user.h
 )
 
 # Sampling layout at boot: six = VA..VC + IA..IC; backend = also raw VN/IN; mcu = also subtract
@@ -56,8 +55,8 @@ else()
 endif()
 target_compile_definitions(${CMAKE_PROJECT_NAME} PUBLIC DAQ_BOOT_NEUTRAL_MODE=${DAQ_BOOT_NEUTRAL_MODE})
 
-# Also publish every raw DAQ2 packet (~470/s, ~6.5 Mbit/s) to daq2/<node>/samples. Off: the
-# historian only ingests the JSON topics, and nothing decodes DAQ2 yet.
+# Also publish every raw DAQ2 packet (~470/s, ~6.5 Mbit/s) to daq2/<node>/samples. Nothing
+# decodes it yet; the historian only ingests the JSON topics.
 option(MQTT_PUBLISH_DAQ2 "Publish raw binary DAQ2 packets over MQTT" OFF)
 target_compile_definitions(${CMAKE_PROJECT_NAME} PUBLIC MQTT_PUBLISH_DAQ2=$<BOOL:${MQTT_PUBLISH_DAQ2}>)
 

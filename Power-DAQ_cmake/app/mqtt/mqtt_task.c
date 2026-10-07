@@ -13,26 +13,21 @@
 #include <stddef.h>
 #include <string.h>
 
-/* The MQTT task is the only consumer of the DAQ ready queue. It turns the stream of DAQ2 packets
- * (64 frames x 6 channels, ~470 packets/s) into what the historian ingests: once every
- * JSON_INTERVAL_MS, one 50 Hz cycle per channel in the burst JSON format on the six
- * microgrid/<node>/<voltage|current>/phase_<x> topics. Every packet is released straight away,
- * so the DAQ never runs out of slots. Optionally (MQTT_PUBLISH_DAQ2) the raw packets are also
- * published, on a topic outside microgrid/# so Telegraf's JSON parser never sees them. */
+/* Sole consumer of the DAQ ready queue (~470 packets/s). Every JSON_INTERVAL_MS it publishes one
+ * 50 Hz cycle per channel as burst JSON for the historian; every packet is released straight
+ * away so the DAQ never runs out of slots. */
 
 /* PTP (Power Profile) time is TAI; ts is published as Unix-epoch UTC.
  * TAI - UTC = 37 s since 2017-01-01. Fixed until Announce's currentUtcOffset is parsed. */
 #define TAI_UTC_OFFSET_NS  (37ULL * 1000000000ULL)
 
-/* JSON burst: SAMPLES_PER_MSG samples ~SAMPLE_PERIOD_NS apart, i.e. one 50 Hz cycle at ~1 kHz.
- * Samples are every Nth DAQ frame, N = round(SAMPLE_PERIOD_NS / frame period), so dt_ns is the
- * real spacing (998424 ns at 30048 frames/s), not exactly 1 ms. */
+/* One 50 Hz cycle at ~1 kHz: every Nth frame, N = round(SAMPLE_PERIOD_NS / frame period), so
+ * dt_ns is the real spacing (998424 ns at 30048 frames/s), not exactly 1 ms */
 #define JSON_INTERVAL_MS   5000U
 #define SAMPLE_PERIOD_NS   1000000ULL
 #define SAMPLES_PER_MSG    20U
-#define JSON_CHANNELS      6U        /* VA, VB, VC, IA, IB, IC: the first six DAQ columns */
+#define JSON_CHANNELS      6U        /* VA..VC, IA..IC: the first six DAQ columns */
 
-/* Connection management: retry a connect at most once a second, give up on one after 10 s */
 #define MQTT_CONNECT_BACKOFF_MS   1000U
 #define MQTT_CONNECT_DEADLINE_MS  10000U
 
@@ -56,14 +51,14 @@ static mqtt_client_t *client;
 static bool connecting;
 static TickType_t attempt_tick;
 
-/* One cycle being collected across consecutive packets */
+/* One cycle, collected across consecutive packets */
 typedef struct {
-    bool active;                 /* collecting (started on a packet with a valid timestamp) */
+    bool active;
     uint64_t next_index;         /* DAQ frame index of the next sample to take */
-    uint32_t step_frames;        /* frames between samples */
-    uint32_t count;              /* samples taken so far */
-    uint32_t epoch;              /* PTP epoch the timestamps belong to */
-    uint64_t ts_tai_ns;          /* time of the first sample (column 0) */
+    uint32_t step_frames;
+    uint32_t count;
+    uint32_t epoch;              /* PTP epoch of ts_tai_ns */
+    uint64_t ts_tai_ns;          /* first sample, column 0 */
     uint32_t dt_ns;
     uint32_t offset_ns[JSON_CHANNELS];
     bool synced;
@@ -112,7 +107,7 @@ static int build_waveform_payload(char *buf, size_t buf_len, uint64_t ts_ns, boo
     return (pos < buf_len) ? (int)pos : -1;   /* -1: truncated */
 }
 
-/* --- MQTT callbacks (TCPIP core context: no LOCK_TCPIP_CORE, no printf per publish) --- */
+/* --- MQTT callbacks (run in the TCPIP thread: don't take LOCK_TCPIP_CORE) --- */
 
 static void mqtt_pub_request_cb(void *arg, err_t result)
 {
@@ -129,10 +124,8 @@ static void mqtt_connection_cb(mqtt_client_t *c, void *arg, mqtt_connection_stat
     if (status == MQTT_CONNECT_ACCEPTED) {
         g_mqtt_stats.connections++;
         printf("MQTT connected\n");
-        /* Node health is judged from data age and the per-message sync flag, so there's no
-         * online/offline status topic. Clear the retained message earlier firmware left on the
-         * old heartbeat topic (an empty retained publish deletes it). Remove once no broker
-         * holds one. */
+        /* Delete the retained status earlier firmware left on the old heartbeat topic (empty
+         * retained publish). Remove once no broker holds one. */
         if (mqtt_publish(c, TOPIC_LEGACY_HEARTBEAT, "", 0, 1, 1 /* retain */, mqtt_pub_request_cb, NULL) != ERR_OK) {
             g_mqtt_stats.failures++;
         }
@@ -144,8 +137,8 @@ static void mqtt_connection_cb(mqtt_client_t *c, void *arg, mqtt_connection_stat
 
 /* --- Connection management --- */
 
-/* Connects, reconnects after broker loss, and drops the session if the link goes down.
- * Returns whether the client is connected right now. */
+/* Connects (at most once a second, 10 s deadline), reconnects after broker loss, and drops the
+ * session if the link goes down. Returns whether the client is connected now. */
 static bool mqtt_service_connection(const struct mqtt_connect_client_info_t *ci, const ip_addr_t *broker)
 {
     TickType_t now = xTaskGetTickCount();
@@ -188,7 +181,7 @@ static void json_publish_cycle(void)
 
     for (uint32_t c = 0; c < JSON_CHANNELS; c++) {
         static char payload[320];
-        /* Currents are sampled one ADC slot after voltages: each column carries its own offset */
+        /* Currents are sampled one ADC slot after voltages */
         int len = build_waveform_payload(payload, sizeof(payload), ts_utc + cycle.offset_ns[c],
                                          cycle.synced, cycle.dt_ns, cycle.v[c], SAMPLES_PER_MSG);
         if (len < 0) {
@@ -208,15 +201,14 @@ static void json_publish_cycle(void)
     }
 }
 
-/* Takes this packet's share of the cycle being collected. A cycle starts on a packet whose
- * timestamp is valid (its time becomes ts) and restarts if frames go missing or PTP steps. */
+/* A cycle starts on a packet with a valid timestamp and restarts on a frame gap or PTP step */
 static void json_collect(const daq_packet_t *p)
 {
     uint64_t first = p->first_output_index;
     uint64_t end = first + p->frames;
 
     if (cycle.active && ((first > cycle.next_index) || (p->ptp_epoch != cycle.epoch))) {
-        cycle.active = false;   /* gap (dropped packet) or clock step: start over */
+        cycle.active = false;
     }
     if (!cycle.active) {
         if (((p->flags & DAQ_FLAG_TIME_VALID) == 0U) || (p->channels < JSON_CHANNELS)) {
@@ -313,7 +305,6 @@ void mqtt_task_run(void *pvParameters)
         }
 #endif
 
-        /* Values were copied (JSON cycle) or by lwIP into its output ring (DAQ2) */
         daq_packet_release(p);
     }
 }

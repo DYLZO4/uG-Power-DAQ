@@ -61,8 +61,8 @@ typedef enum
   ERR_MSG,           /**< Error message. */
   DATA_HW_EVENT,     /**< Hardware data event (incoming RX). */
   MW_OUTPUT_BUFFER,  /**< Middleware output buffer to be transmitted. */
-  PTP_SEND_DELAY_REQ,  /**< Timer-posted E2E request work, built in worker context. */
-  PTP_SEND_PDELAY_REQ  /**< Timer-posted peer request work, built in worker context. */
+  PTP_SEND_DELAY_REQ,  /**< Send a Delay_Req (posted by the PTP timer). */
+  PTP_SEND_PDELAY_REQ  /**< Send a Pdelay_Req (posted by the PTP timer). */
 } data_worker_msg_type_t;
 
 /**
@@ -145,8 +145,10 @@ static hal_eth_buffer_t *eth_tx_buffer = NULL;
   * @brief Handle for the data worker FreeRTOS task.
   */
 static TaskHandle_t data_worker_task = NULL;
-static hal_eth_handle_t *volatile event_eth; /**< Single-board ETH handle, set by IRQ event callback. */
-static volatile uint32_t event_channels; /**< Coalesced IRQ channels, drained in a critical section. */
+/* Set by the ETH IRQ, drained by the data worker. Kept out of the TX queue so a full queue
+ * can't lose an RX event and stall reception. */
+static hal_eth_handle_t *volatile event_eth;
+static volatile uint32_t event_channels;
 eth_pipeline_stats_t g_eth_pipeline_stats;
 
 /**
@@ -637,13 +639,6 @@ void phy_link_monitor_thread(void *arg)
   vTaskDelete(NULL);
 }
 
-/** @brief Service hardware independently of the TX queue and submit queued chains.
- * @param arg Unused.
- * @details A 1 ms poll recovers deferred timestamp-context work. HAL_BUSY yields
- * and services completions for at most 20 ms; failed submissions release the
- * worker's pbuf reference. Successful submissions transfer it to the LD callback.
- * DAQ has higher priority, so the worker cannot stall acquisition processing.
- */
 void data_worker_thread(void *arg)
 {
   uint32_t buffer_count;
@@ -663,8 +658,7 @@ void data_worker_thread(void *arg)
   while (RunDataWorkerThread == pdTRUE)
   {
     ulTaskNotifyTake(true, pdMS_TO_TICKS(1));
-    /* Hardware events are coalesced separately from the bounded TX queue.
-     * Polling also retries a timestamp context descriptor that was DMA-owned. */
+    /* The 1 ms timeout also retries an RX timestamp context descriptor the DMA still owned */
     taskENTER_CRITICAL();
     hal_eth_handle_t *hw = event_eth;
     uint32_t channels = event_channels;
@@ -743,12 +737,6 @@ void data_worker_thread(void *arg)
   vTaskDelete(NULL);
 }
 
-/** @brief Give HAL a PBUF_POOL payload and its owning pbuf as app context.
- * @param p_eth ETH handle, unused. @param channel RX channel, unused on this board.
- * @param rx_buf_size Requested bytes. @param[out] p_rx_buffer Payload or NULL on exhaustion.
- * @param[out] p_app_context Owning pbuf when allocation succeeds.
- * @note Runs in worker/HAL channel-start context; exhaustion is counted, not asserted.
- */
 void rx_allocate_cb(hal_eth_handle_t *p_eth, uint32_t channel,
                     uint32_t rx_buf_size, void **p_rx_buffer,
                     void **p_app_context)
@@ -777,12 +765,7 @@ void rx_allocate_cb(hal_eth_handle_t *p_eth, uint32_t channel,
   *         An ethernet frame can be sent in several buffers.
   *         The last part has a specific status flag that indicates the full
   *         transfer is complete.
-  * @param p_eth ETH handle, unused. @param channel TX channel, unused.
-  * @param tx_pkt_addr Descriptor payload, unused; p_data owns the full chain.
-  * @param tx_pkt_data Completion metadata; last-descriptor status releases ownership.
-  * @return HAL_OK, including reported TX errors; the DMA descriptor is consumed once.
-  * @note Worker context. Read PTP stamps before freeing the head reference, even
-  * though error completions skip PTP dispatch. Never free intermediate TX fragments.
+  * @note  p_data is the head of the whole chain: free it once, on the last descriptor.
   */
 hal_status_t tx_complete_cb(hal_eth_handle_t *p_eth, uint32_t channel,
                             void *tx_pkt_addr, hal_eth_tx_cb_pkt_data_t tx_pkt_data)
@@ -792,16 +775,12 @@ hal_status_t tx_complete_cb(hal_eth_handle_t *p_eth, uint32_t channel,
   if (tx_pkt_data.status & HAL_ETH_TX_STATUS_LD) {
     if (!tx_pkt_data.errors) ptp_eth_handle_tx_complete(tx_pkt_data);
     ++g_eth_pipeline_stats.tx_completed;
-    /* Release the one queue/DMA reference even on a failed packet. */
+    /* Release the TX reference even when the frame failed */
     if (tx_pkt_data.p_data) pbuf_free((struct pbuf *)tx_pkt_data.p_data);
   }
   return HAL_OK;
 }
 
-/** @brief IRQ-safe coalesced event notification outside the potentially full TX queue.
- * @param p_eth Single board ETH handle. @param channel HAL channel bitmask.
- * @pre ISR priority permits FreeRTOS FromISR calls; descriptor processing occurs in worker.
- */
 void data_event_cb(hal_eth_handle_t *p_eth, uint32_t channel)
 {
   BaseType_t xHigherPriorityTaskWoken2 = false;
@@ -815,14 +794,8 @@ void data_event_cb(hal_eth_handle_t *p_eth, uint32_t channel)
 /**
   * @brief  Ethernet Rx Transfer completed callback.
   *         Called from HAL_ETH_ExecHandler() when some data was received on a channel.
-  * @param p_eth ETH handle used to select the destination netif.
-  * @param channel HAL RX channel ID. @param rx_pkt_address Payload address, unused.
-  * @param rx_pkt_size Bytes in this fragment. @param rx_pkt_data Status, stamp and owning pbuf.
-  * @return HAL_OK after consuming/dropping a fragment, including a full TCPIP mailbox.
-  * @details pbuf_chain() takes a child reference, so the allocation reference is
-  * released immediately. Complete PTP frames are dispatched and freed here;
-  * successful tcpip_input transfers ownership to lwIP. Input errors free once
-  * and consume the descriptor instead of retrying an already-mutated chain.
+  * @retval HAL_OK always: a frame that can't be delivered is dropped and counted, since
+  *         retrying would re-feed a chain that has already been modified.
   */
 hal_status_t rx_complete_cb(hal_eth_handle_t *p_eth, uint32_t channel,
                             void *rx_pkt_address, uint32_t rx_pkt_size,
@@ -876,7 +849,7 @@ hal_status_t rx_complete_cb(hal_eth_handle_t *p_eth, uint32_t channel,
       /* Chain pbuf is not first chunk of received frame */
       if (!first_pbuf) { pbuf_free(pbuf); ++g_eth_pipeline_stats.rx_drops; return HAL_OK; }
       pbuf_chain(first_pbuf, pbuf);
-      pbuf_free(pbuf); /* pbuf_chain added its own reference. */
+      pbuf_free(pbuf); /* pbuf_chain took its own reference */
     }
 
 
@@ -911,7 +884,7 @@ hal_status_t rx_complete_cb(hal_eth_handle_t *p_eth, uint32_t channel,
 
       if (lwip_err != ERR_OK)
       {
-        /* Consume the descriptor exactly once, even if TCPIP input is full. */
+        /* TCPIP mailbox full: drop rather than retry */
         ++g_eth_pipeline_stats.rx_drops;
         pbuf_free(first_pbuf); first_pbuf_table[channel_idx] = NULL;
         hal_status = HAL_OK;
@@ -952,8 +925,8 @@ err_t lwip_eth_interface_low_level_output(struct netif *netif, struct pbuf *p)
   }
   else
   {
-    /* Hold the chain until submission failure or the last TX completion callback. */
-    pbuf_ref(p); /* One reference protects the whole chain. */
+    /* Released by the TX completion callback, or below if it can't be queued */
+    pbuf_ref(p);
   }
 
   message.type = MW_OUTPUT_BUFFER;

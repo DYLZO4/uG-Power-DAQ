@@ -27,25 +27,20 @@
 #define MEM_SIZE 32768
 */
 
-/* Task priorities (higher number = higher priority), set together with mx_lwip.h,
- * mx_freertos_app.c and FreeRTOSConfig.h:
+/* Task priorities, set across this file, mx_lwip.h, mx_freertos_app.c and FreeRTOSConfig.h:
  *   DAQ 26 > ETH data worker 18 > TCPIP 17 > timer service 10 > MQTT 8 > link monitor 5.
- * Sampling must preempt networking; PTP timestamps are taken in hardware, so the extra
- * scheduling latency on PTP messages doesn't affect accuracy. */
+ * Sampling preempts networking; PTP timestamps are taken in hardware, so latency doesn't matter. */
 #undef TCPIP_THREAD_PRIO
 #define TCPIP_THREAD_PRIO 17
 
-/* Buffering for streaming samples over MQTT. A binary sample packet is up to ~4.2 KB, so the
- * MQTT output ring holds one plus framing, and TCP can keep ~12 full segments in flight before
- * lwIP pushes back. These are capacities, not a delivery guarantee: when they fill, MQTT
- * publishes fail and the caller drops data rather than blocking.
- * MQTT_* were CMake -D defines (2048 / 8); moved here with the rest. */
+/* The MQTT ring fits one maximum DAQ2 packet (~4.2 KB) plus framing. When these fill, publishes
+ * fail and data is dropped rather than blocking sampling. */
 #define MQTT_OUTPUT_RINGBUF_SIZE 8192
 #define MQTT_REQ_MAX_IN_FLIGHT   16
 #undef MEM_SIZE
-#define MEM_SIZE                 32768             /* was 16384; TCP_SND_BUF comes out of this */
+#define MEM_SIZE                 32768             /* TCP_SND_BUF comes out of this */
 #undef TCP_SND_BUF
-#define TCP_SND_BUF              (12 * TCP_MSS)    /* was 4 * MSS */
+#define TCP_SND_BUF              (12 * TCP_MSS)
 #undef TCP_SND_QUEUELEN
 #define TCP_SND_QUEUELEN         48
 #undef MEMP_NUM_TCP_SEG

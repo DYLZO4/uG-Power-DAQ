@@ -6791,9 +6791,8 @@ static void ETH_GetMtlRxChannelConfig(const hal_eth_handle_t *heth, uint32_t ch,
   *         callback execution failed; the channel can be processed again
   *         later.
   */
-/* Local extension: pending timestamp packet metadata is loaded/stored in the
- * channel handle. An OWN context descriptor or retrying callback can end this
- * invocation; neither may discard the already-consumed data descriptor's pbuf. */
+/* Local edit: a timestamped packet waiting for its context descriptor is kept in the channel
+ * handle, not locals, so it survives this call returning before the descriptor is ready. */
 static uint32_t ETH_ExecRxDataHandler(hal_eth_handle_t *heth, uint32_t ch)
 {
   uint32_t output_channel = 0UL;
@@ -6802,7 +6801,6 @@ static uint32_t ETH_ExecRxDataHandler(hal_eth_handle_t *heth, uint32_t ch)
   uint32_t rx_total_used_desc = 0UL;
   uint32_t rx_process_completed = 0UL;
 
-  /* Persist across calls when the following context descriptor is not ready. */
   uint8_t pending_valid = heth->rx_channels[ch].pending_timestamp_valid;
   hal_eth_rx_cb_pkt_data_t pending_rx_pkt_data = heth->rx_channels[ch].pending_timestamp_data;
   void *pending_pkt_addr = heth->rx_channels[ch].pending_timestamp_address;
@@ -6829,7 +6827,7 @@ static uint32_t ETH_ExecRxDataHandler(hal_eth_handle_t *heth, uint32_t ch)
     {
       if ((p_dma_rx_desc->desc3 & ETH_DMA_RX_DESC_WBF_CTXT) != 0UL)
       {
-        /* The pending packet owns the next metadata-only context descriptor. */
+        /* Context descriptor carrying the pending packet's timestamp */
         if (pending_valid != 0U)
         {
           pending_rx_pkt_data.timestamp_low  = p_dma_rx_desc->desc0;
@@ -6879,7 +6877,7 @@ static uint32_t ETH_ExecRxDataHandler(hal_eth_handle_t *heth, uint32_t ch)
                                            | HAL_ETH_RX_ERROR_GP | HAL_ETH_RX_ERROR_CRC), p_dma_rx_desc->desc3);
         rx_pkt_data.p_data = p_dma_rx_desc->p_app_data;
 
-        /* Keep ownership until the paired timestamp context becomes readable. */
+        /* Timestamp arrives in the next (context) descriptor: hold the packet until then */
         if ((rx_pkt_data.status & HAL_ETH_RX_STATUS_TSA) != 0UL)
         {
           pending_rx_pkt_data = rx_pkt_data;

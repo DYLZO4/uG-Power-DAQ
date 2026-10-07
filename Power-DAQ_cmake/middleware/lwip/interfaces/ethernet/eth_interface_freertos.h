@@ -95,14 +95,11 @@ err_t lwip_eth_interface_low_level_init(struct netif *p_netif);
 err_t lwip_eth_interface_low_level_deinit(struct netif *p_netif);
 
 /**
- * @brief Nonblocking enqueue of an Ethernet frame from task/lwIP core context.
+ * @brief Queue an Ethernet frame for the data worker without blocking.
  * @param[in] netif Pointer to the LwIP network interface.
  * @param[in] p Pointer to the pbuf list containing the frame.
- * @return ERR_OK on queue acceptance, ERR_MEM when full, ERR_BUF for a chain longer
- * than MX_LWIP_MAX_ETH_TX_BUFFERS. Queue acceptance does not confirm transmission.
- * @details Success owns one extra reference to the chain head through worker/DMA
- * completion. Failure rolls back that reference; the caller always retains its
- * original ownership. Never call from an ISR. Queue size is bounded at 20.
+ * @return ERR_OK if queued (not yet sent), ERR_MEM if the queue is full. The caller keeps its
+ * own reference to p either way. Not for ISRs.
  */
 err_t lwip_eth_interface_low_level_output(struct netif *netif, struct pbuf *p);
    
@@ -115,11 +112,9 @@ err_t lwip_eth_interface_low_level_output(struct netif *netif, struct pbuf *p);
  */
 void lwip_eth_interface_link_monitor_event_notify_from_isr(void);
 
-/** @brief Post nonblocking E2E request work from the timer task; count queue rejection.
- * @return True if queued; false lets the caller clear its scheduled-work latch.
- */
+/** @brief Ask the data worker to send a Delay_Req. @return false if the queue was full. */
 bool eth_interface_post_ptp_delay_req(void);
-/** @brief Post nonblocking peer request work from the timer task; count queue rejection. */
+/** @brief Ask the data worker to send a Pdelay_Req. */
 void eth_interface_post_ptp_pdelay_req(void);
 
 #ifdef __cplusplus

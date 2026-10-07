@@ -1,31 +1,17 @@
-/** @file daq_math.h
- * @brief Pure arithmetic shared by firmware and host tests.
- * @ingroup daq
- */
+/* Pure arithmetic, shared with host tests */
 #ifndef DAQ_MATH_H
 #define DAQ_MATH_H
 #include <stdint.h>
 #include "daq_layout.h"
-/** @brief Apply precomputed centering and inverted gain to an unshifted ADC sum.
- * @param sum Sum of factor 12-bit conversions, at most 22 bits.
- * @param zero_sum Factor multiplied by the calibrated zero code.
- * @param gain_sum Negative units-per-code divided by factor, computed on restart.
- * @return Signed measurement; positive input deviation is inverted.
- */
+/* sum is `accumulation` 12-bit conversions added (no oversampling shift). zero_sum and gain_sum
+ * are precomputed per capture: zero code * accumulation, and -units per code / accumulation
+ * (negative because the shield inverts). */
 static inline float daq_scaled_sum(uint32_t sum, float zero_sum, float gain_sum)
 {
   return ((float)sum - zero_sum) * gain_sum;
 }
-/** @brief Convert one DMA scan frame to packed logical signal columns.
- * @param[in] raw Three pointers to equal two/three-rank DMA scan slices.
- * @param[in] zero Calibrated zero sums, in daq_signal_t order.
- * @param[in] gain Precomputed negative measured-units per accumulated code.
- * @param mode Neutral disabled/backend/MCU, determining six/eight outputs.
- * @param[in,out] previous_neutral Last consecutive VN; updated only in MCU mode.
- * @param[out] values Six/eight tightly packed calibrated columns.
- * @pre Raw slices and output have sufficient capacity. MCU mode requires a
- * valid previous neutral value, primed by the caller before its first output.
- */
+/* One DMA frame (raw[adc][slot]) to packed columns in daq_signal_t order. In MCU neutral mode
+ * *previous_neutral must already hold the previous frame's VN; the caller primes it. */
 static inline void daq_convert_frame(const uint32_t *const raw[3], const float zero[8],
                                      const float gain[8], daq_neutral_mode_t mode,
                                      float *previous_neutral, float *values)
@@ -44,25 +30,15 @@ static inline void daq_convert_frame(const uint32_t *const raw[3], const float z
     }
   }
 }
-/** @brief Convert nearby timer ticks to MAC nanoseconds, rounded down.
- * @param ticks Nonnegative distance; production mapping spans under 200 ms.
- * @param addend Fine-update addend, SSINC=20 ns, timer/MAC sourced from HCLK.
- * @return ticks * 20 * addend / 2^32 nanoseconds.
- * @pre Intermediate multiplication fits uint64_t; not a full timer-period conversion.
- */
+/* HCLK ticks to PTP ns at the given addend (SSINC 20 ns; TIM2 and the PTP counter share HCLK).
+ * Only for short spans: ticks * 20 * addend must fit in 64 bits. */
 static inline uint64_t daq_ticks_to_ns(uint32_t ticks, uint32_t addend)
 {
   return ((uint64_t)ticks * 20U * addend) >> 32;
 }
-/** @brief Interpolate nearby sample time across uint32 timer wrap.
- * @param time_ns PTP nanoseconds associated with anchor.
- * @param anchor TIM2 cross-read midpoint.
- * @param sample_tick Sample/window-center TIM2 tick.
- * @param addend Rate constant over the interval; caller checks update overlap.
- * @return Reconstructed time; caller supplies validity separately.
- * @pre Signed distance is below half a timer period, multiplication fits,
- * and a negative delta does not precede time zero.
- */
+/* PTP time of sample_tick, given the PTP time read at TIM2 tick `anchor`. Handles TIM2 wrap as
+ * long as the two are within half a timer period; the caller decides whether the addend held
+ * constant over the span. */
 static inline uint64_t daq_time_at_tick(uint64_t time_ns, uint32_t anchor,
                                        uint32_t sample_tick, uint32_t addend)
 {

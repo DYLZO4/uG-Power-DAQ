@@ -35,9 +35,8 @@ extern "C" {
 /* Exported macros -----------------------------------------------------------*/
 #define MX_LWIP_MAX_INTERFACE_NB                10   /**< Maximum number of network interfaces. */
 #define MX_LWIP_DATA_WORKER_QUEUE_SIZE          20   /**< Size of the message queue. */
-/* Local edit (was 1000): return ERR_MEM to lwIP immediately when the TX queue is full. Blocking
- * here could stall TCPIP for a second, and the data worker itself sends PTP frames through this
- * path, so with a timeout it could wait on its own queue. */
+/* Local edit: fail immediately when the TX queue is full. A timeout would stall TCPIP, and the
+ * data worker sends PTP frames through this path itself, so it could wait on its own queue. */
 #define MX_LWIP_DATA_WORKER_QUEUE_TX_TIMEOUT_MS 0
 #define MX_LWIP_DATA_WORKER_STACK_SIZE          8192 /**< Stack size in bytes for the data worker thread. */
 #define MX_LWIP_DATA_WORKER_PRIORITY            18   /**< Data worker thread priority. Local edit, see lwipopts_user.h. */

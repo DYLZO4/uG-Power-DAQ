@@ -1,12 +1,3 @@
-/**
- * @file daq_task.h
- * @brief Six/eight-signal shield configuration, wire format and packet ownership.
- * @defgroup daq Acquisition pipeline
- * @brief TIM1-triggered hardware accumulation, DMA rings and bounded handoff.
- * @details Three ADCs share each slot; a frame contains two or three slots. See
- * @ref pipeline_overview for timing, overload policy and board validation.
- * @{
- */
 #ifndef DAQ_TASK_H
 #define DAQ_TASK_H
 #include <stdint.h>
@@ -16,140 +7,105 @@
 #include "queue.h"
 #include "daq_layout.h"
 #ifndef DAQ_BOOT_NEUTRAL_MODE
-#define DAQ_BOOT_NEUTRAL_MODE 0 /**< CMake DAQ_SHIELD_PROFILE selects the startup mode. */
+#define DAQ_BOOT_NEUTRAL_MODE 0 /* set by CMake DAQ_SHIELD_PROFILE */
 #endif
-#define DAQ_MAX_FRAMES 128U             /**< Changing capacity requires MQTT/RAM review. */
-#define DAQ_POOL_SIZE 12U               /**< Static slots shared by queues and MQTT. */
-#define DAQ_FLAG_PTP_LOCKED 1U          /**< Ten accepted small offsets and fresh servo state. */
-#define DAQ_FLAG_TIME_VALID 2U          /**< All contributing windows follow the latest clock update. */
-#define DAQ_FLAG_APERTURE_CALIBRATED 4U /**< User has measured aperture correction. */
-#define DAQ_FLAG_NEUTRAL 32U           /**< VN/IN columns present. */
-#define DAQ_FLAG_PHASE_NEUTRAL 64U     /**< VA/VB/VC are phase-to-neutral measurements. */
-#define DAQ_FLAG_NEUTRAL_INTERPOLATED 128U /**< Subtraction used a linear neutral estimate. */
+#define DAQ_MAX_FRAMES 128U             /* per packet; sizes the pool, so check RAM if raised */
+#define DAQ_POOL_SIZE 12U
+#define DAQ_FLAG_PTP_LOCKED 1U          /* ptp_servo_is_locked() when the packet was built */
+#define DAQ_FLAG_TIME_VALID 2U          /* no PTP rate/phase change during any contributing sample */
+#define DAQ_FLAG_APERTURE_CALIBRATED 4U
+#define DAQ_FLAG_NEUTRAL 32U           /* VN/IN columns present */
+#define DAQ_FLAG_PHASE_NEUTRAL 64U     /* VA/VB/VC are phase-to-neutral */
+#define DAQ_FLAG_NEUTRAL_INTERPOLATED 128U
 
-/** @brief Pin and affine calibration for a logical signal; routing follows daq_slot_signal(). */
 typedef struct {
-  GPIO_TypeDef *port;    /**< Supported shield GPIO port, checked with pin/channel/ADC tuple. */
-  uint8_t pin;          /**< GPIO pin number 0..15, not a HAL pin bitmask. */
-  uint8_t channel;      /**< ADC input number; checked against supported shield-pin mappings. */
-  float zero_code;      /**< Calibrated 12-bit code at zero signal; default 2048. */
-  float units_per_volt; /**< Measured V or A per input volt; inversion is separate. */
+  GPIO_TypeDef *port;
+  uint8_t pin;          /* pin number 0..15, not a HAL bitmask */
+  uint8_t channel;      /* ADC input number; valid_pin() checks the port/pin/ADC combination */
+  float zero_code;      /* 12-bit code at zero signal */
+  float units_per_volt; /* V or A per volt at the pin; the shield's inversion is applied separately */
 } daq_input_t;
 
-/** @brief Complete configuration applied by stopping/rearming all three ADCs. */
+/* Applied by stopping and re-arming all three ADCs */
 typedef struct {
-  daq_input_t input[DAQ_CHANNELS]; /**< VA,VB,VC,IA,IB,IC,VN,IN calibration records. */
-  daq_neutral_mode_t neutral_mode; /**< Disabled, backend subtraction, or MCU subtraction. */
-  uint16_t decimation;            /**< Back-to-back samples per rank sum, 1..1020. */
-  uint16_t frames_per_packet;     /**< Complete six/eight-column frames, 16..128 before warmup. */
-  float reference_volts;          /**< Measured reference voltage, positive and finite. */
-  int32_t aperture_ticks;         /**< Common analog aperture after trigger, in DAQ_TIMER_HZ ticks. */
-  uint32_t aperture_uncertainty_ns; /**< User estimate; default is not a measured bound. */
-  bool aperture_calibrated;       /**< Set only after external phase calibration. */
+  daq_input_t input[DAQ_CHANNELS]; /* daq_signal_t order */
+  daq_neutral_mode_t neutral_mode;
+  uint16_t decimation;            /* conversions accumulated per slot, 1..1020 */
+  uint16_t frames_per_packet;     /* 16..128 */
+  float reference_volts;          /* measured VREF+ */
+  int32_t aperture_ticks;         /* trigger-to-sampling delay, DAQ_TIMER_HZ ticks */
+  uint32_t aperture_uncertainty_ns;
+  bool aperture_calibrated;       /* set only after an external phase calibration */
 } daq_config_t;
 
-/**
- * @brief DAQ2: 128-byte header and tightly packed six/eight-column float32 frames.
- * @details Publish 128 + frames * channels * sizeof(float) bytes. Column c in
- * frame i is at first_time_ns + ((i * period_q32_ns) >> 32) + offset_ns[c].
- * These are burst averaging centers, not DMA completion times. MCU-subtracted
- * voltages refer to the phase center and use interpolated neutral; VN remains raw.
- * See DAQ_PIPELINE.md for filter gaps, interpolation error and calibration.
- * @note Require TIME_VALID and PTP_LOCKED for synchronized use. Flags 3/4 and
- * bits 16..31 are reserved for Announce's ptpTimescale/currentUtcOffset; this PTP
- * stack doesn't parse Announce yet, so they are 0 and the time is TAI.
- * Absolute phase still requires aperture calibration.
- */
+/* DAQ2 packet: 128-byte header then frames x channels float32, rows packed at `channels` stride.
+ * The payload is 128 + frames * channels * 4 bytes. Column c of frame i was sampled at
+ *   first_time_ns + ((i * period_q32_ns) >> 32) + offset_ns[c]
+ * (centres of the accumulated bursts, PTP/TAI time). Trust the time only with TIME_VALID and
+ * PTP_LOCKED; absolute phase also needs aperture calibration. Flags 8/16 and bits 16..31 are
+ * reserved for Announce's ptpTimescale/currentUtcOffset, which this PTP stack doesn't parse yet. */
 typedef struct {
-  uint32_t magic;                /**< Wire bytes DAQ2. */
-  uint16_t version;              /**< Format version, currently 2. */
-  uint16_t header_bytes;         /**< Offset of values, currently 128. */
-  uint64_t sequence;             /**< Assigned after obtaining a slot; not every drop creates a gap. */
-  uint64_t first_output_index;   /**< Capture-relative index; pool drops leave gaps here. */
-  uint64_t first_time_ns;        /**< First window center on the master's time scale. */
-  uint64_t period_q32_ns;        /**< Output period in nanoseconds multiplied by 2^32. */
-  uint16_t decimation;           /**< Total nominal frame divider: ranks * (accumulation + 4). */
-  uint16_t frames;               /**< Valid rows in values. */
-  uint32_t flags;                /**< Timing/calibration/time-properties bits. */
-  uint32_t ptp_epoch;            /**< Incremented by coarse PTP steps. */
-  uint32_t uncertainty_ns;       /**< Mapping/aperture estimate; excludes master/path/analog/interpolation errors. */
-  uint32_t config_epoch;         /**< Capture startup generation, including recovery. */
-  uint32_t nominal_raw_hz;       /**< ADC back-to-back conversion rate, not each signal's rate. */
-  uint16_t channels;             /**< Six without neutral, eight with neutral. */
-  uint8_t ranks;                 /**< Two/three equal slots per ADC scan. */
-  uint8_t neutral_mode;          /**< daq_neutral_mode_t on the wire. */
-  uint32_t rank_period_ticks;    /**< TIM1 period in nominal DAQ_TIMER_HZ ticks. */
-  uint16_t accumulation;         /**< Hardware raw samples per rank sum. */
-  uint16_t reserved;             /**< Zero; reserved for future format extensions. */
-  uint8_t value_ids[DAQ_CHANNELS]; /**< daq_signal_t IDs; unused entries are 255. */
-  uint32_t offset_ns[DAQ_CHANNELS]; /**< Per-column sampling-center offset from phase voltages. */
-  uint32_t frame_period_ticks;   /**< ranks * rank_period_ticks. */
-  uint32_t reserved_tail[2];     /**< Zero; header ends at byte 128. */
-  float values[DAQ_MAX_FRAMES * DAQ_CHANNELS]; /**< Packed row stride is channels, not capacity. */
+  uint32_t magic;                /* "DAQ2" */
+  uint16_t version;              /* 2 */
+  uint16_t header_bytes;         /* 128 */
+  uint64_t sequence;             /* per packet built; drops for lack of a slot don't consume one */
+  uint64_t first_output_index;   /* frame index since capture start; gaps show dropped data */
+  uint64_t first_time_ns;
+  uint64_t period_q32_ns;        /* frame period in ns * 2^32 */
+  uint16_t decimation;           /* ranks * (accumulation + guard): raw conversions per frame */
+  uint16_t frames;
+  uint32_t flags;
+  uint32_t ptp_epoch;            /* changes on every PTP step: don't interpolate across one */
+  uint32_t uncertainty_ns;       /* mapping + aperture only; excludes PTP, analog and interpolation error */
+  uint32_t config_epoch;         /* changes on every capture (re)start */
+  uint32_t nominal_raw_hz;       /* per-ADC conversion rate, not per-signal */
+  uint16_t channels;             /* 6 or 8 */
+  uint8_t ranks;
+  uint8_t neutral_mode;
+  uint32_t rank_period_ticks;
+  uint16_t accumulation;
+  uint16_t reserved;
+  uint8_t value_ids[DAQ_CHANNELS]; /* daq_signal_t per column, 255 = unused */
+  uint32_t offset_ns[DAQ_CHANNELS]; /* sampling offset of each column from the phase voltages */
+  uint32_t frame_period_ticks;
+  uint32_t reserved_tail[2];     /* pads the header to 128 bytes */
+  float values[DAQ_MAX_FRAMES * DAQ_CHANNELS];
 } daq_packet_t;
 
-/** @brief Cumulative observations; uint32 counters wrap naturally.
- * @note Volatile permits observation, not an atomic multi-field snapshot.
- */
+/* Wrapping counters for the DAQStats line; not a coherent snapshot */
 typedef struct {
-  volatile uint32_t blocks;             /**< Blocks reaching the final ownership check. */
-  volatile uint32_t dma_errors;         /**< DMA transfer/setting/linked-list errors. */
-  volatile uint32_t overruns;           /**< Late completion, ADC overrun or ownership loss. */
-  volatile uint32_t queue_drops;        /**< Blocks dropped when packet/ready capacity is full. */
-  volatile uint32_t timestamp_invalid;  /**< Packets with invalid time mapping. */
-  volatile uint32_t max_processing_cycles; /**< DWT maximum, including preemption. */
-  volatile uint32_t ready_high_water;   /**< Observed ready-queue peak. */
-  volatile uint32_t restarts;           /**< Recovery attempts after acquisition faults. */
-  volatile uint32_t config_errors;      /**< Runtime configuration/startup failures. */
-  volatile uint32_t alignment_warmup_frames; /**< First frame omitted after missing neutral history. */
-  volatile uint32_t stop_timeouts;       /**< Stop unconfirmed; no rearm until a later request succeeds. */
-  volatile uint32_t running;            /**< Capture has been armed and started. */
-  volatile uint32_t fault;              /**< Last fault 1..7; see DAQ_PIPELINE.md. */
-  volatile uint32_t task_stack_free_words; /**< Minimum DAQ stack headroom, in words. */
+  volatile uint32_t blocks;
+  volatile uint32_t dma_errors;
+  volatile uint32_t overruns;           /* late DMA completion, ADC overrun, or a ring slot reused before processing */
+  volatile uint32_t queue_drops;        /* no free packet slot / ready queue full */
+  volatile uint32_t timestamp_invalid;  /* packets built without TIME_VALID */
+  volatile uint32_t max_processing_cycles; /* DWT cycles, including preemption */
+  volatile uint32_t ready_high_water;
+  volatile uint32_t restarts;           /* recoveries after acquisition faults */
+  volatile uint32_t config_errors;
+  volatile uint32_t alignment_warmup_frames; /* frames skipped for missing neutral history */
+  volatile uint32_t stop_timeouts;      /* ADC/DMA didn't confirm stop: capture stays off until the next config request */
+  volatile uint32_t running;
+  volatile uint32_t fault;              /* last fault: 1 DMA, 2 overrun, 3 raw queue full, 4 start failed, 7 stop unconfirmed */
+  volatile uint32_t task_stack_free_words;
 } daq_stats_t;
-extern daq_config_t g_daq_config; /**< Defaults/latest request; do not edit during capture. */
-extern daq_stats_t g_daq_stats;   /**< Acquisition diagnostics. */
-/** @brief Consumer owns a dequeued packet pointer until daq_packet_release(). */
+extern daq_config_t g_daq_config; /* don't edit during capture; use daq_request_config() */
+extern daq_stats_t g_daq_stats;
+/* The consumer owns a dequeued packet until it calls daq_packet_release() */
 extern QueueHandle_t g_daq_ready_queue;
 
-/** @brief Create queues and populate the static free pool.
- * @pre Call once before creating DAQ/MQTT tasks.
- * @return True if all queues were allocated; false prevents task startup.
- */
+/* Creates the queues and fills the free pool; call once before creating the DAQ/MQTT tasks */
 bool daq_pipeline_init(void);
-/** @brief Copy a complete configuration into the one-entry overwrite mailbox.
- * @param[in] config Copied before return; caller retains its storage.
- * @return True on validation/submission, not confirmation of hardware startup.
- * @pre Task context; mapping validation supports the eight shield GPIO pins.
- * @note New pending requests replace older ones. Restart is asynchronous; inspect fault/epoch.
- */
+/* Validates and queues a new configuration (a newer request replaces a pending one). The restart
+ * is asynchronous: check g_daq_stats.fault and config_epoch to see whether it took. */
 bool daq_request_config(const daq_config_t *config);
-/** @brief Choose the closest nominal output rate.
- * @param target_hz Complete frames/s; zero selects maximum accumulation.
- * @param mode Determines two/three slots per frame.
- * @return Accumulation ratio 1..1020; at 100 MHz 30000 -> 22 (six), 13 (eight).
- */
+/* Accumulation ratio for the frame rate nearest target_hz (30 kHz -> 22 six-channel, 13 eight) */
 uint16_t daq_decimation_for_rate(uint32_t target_hz, daq_neutral_mode_t mode);
-/** @brief Fill a complete shield preset with nominal schematic gains and near-30 kHz timing.
- * @param[out] config Caller storage, retained by caller.
- * @param mode Disabled, backend, or MCU subtraction.
- * @note Submit using daq_request_config(); calibrated gains/zero codes may be changed first.
- */
+/* Shield defaults (nominal schematic gains, ~30 kHz) for daq_request_config() */
 void daq_shield_config(daq_config_t *config, daq_neutral_mode_t mode);
-/** @brief Return an owned slot to the free queue without waiting.
- * @param[in] packet Pool pointer owned after ready-queue dequeue.
- * @pre Task context; release exactly once after lwIP copies the payload or on drop.
- * @note Caller must supply a valid, singly owned pool pointer; configASSERT
- * detects free-queue overflow, not every invalid/double release.
- */
+/* Returns a slot to the pool. Exactly once per dequeued packet, from task context. */
 void daq_packet_release(daq_packet_t *packet);
-/** @brief Priority-26 capture entry driven by DMA notifications.
- * @param pvParameters Unused.
- */
 void daq_task_run(void *pvParameters);
-/** @brief Priority-1, once-per-second UART/stack diagnostics.
- * @param pvParameters Unused.
- */
+/* Once a second: DAQ, MQTT and network counters on the UART */
 void daq_debug_task_run(void *pvParameters);
 #endif /* DAQ_TASK_H */
-/** @} */
