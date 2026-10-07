@@ -2,6 +2,8 @@
 #include "eth_ptp.h"
 #include "stm32_hal.h"
 #include "stdio.h"
+#include "FreeRTOS.h"
+#include "task.h"
 
 /* Subsecond increment per accumulator overflow. The addend sets the overflow rate to 1/SSINC = 50 MHz,
  * so the PTP kernel clock must be at least 50 MHz. */
@@ -27,6 +29,33 @@
 
 static uint32_t ptp_nominal_addend;
 uint32_t g_ptp_update_timeouts;
+
+/* State for ptp_clock_snapshot(). The DAQ converts TIM2 ticks to PTP time using the addend,
+ * which is only valid for samples taken after the last rate/phase change, so every completed
+ * change records the TIM2 count at which it took effect. ptp_changing is set across each
+ * register update so a reader that preempts it sees the snapshot as invalid instead of
+ * pairing the old addend with the new time (or vice versa). */
+static volatile bool ptp_clock_ready;
+static volatile bool ptp_changing;
+static uint32_t ptp_current_addend;
+static uint32_t ptp_epoch;               /* +1 per init/step: sample timestamps don't span one */
+static uint32_t ptp_changed_timer_tick;  /* TIM2->CNT when the last change completed */
+static TickType_t ptp_changed_rtos_tick; /* same instant in RTOS ticks, to tell old markers from TIM2 wraps */
+
+/* Call with ptp_changing set; clears it */
+static void ptp_change_done(bool stepped, uint32_t addend)
+{
+  taskENTER_CRITICAL();
+  ptp_current_addend = addend;
+  if (stepped)
+  {
+    ptp_epoch++;
+  }
+  ptp_changed_timer_tick = TIM2->CNT;
+  ptp_changed_rtos_tick = xTaskGetTickCount();
+  ptp_changing = false;
+  taskEXIT_CRITICAL();
+}
 
 /* Waits for the self-clearing bit(s) in mask; false (and counted) if they never clear */
 static bool ptp_wait_clear(volatile uint32_t *reg, uint32_t mask)
@@ -69,6 +98,7 @@ void ptp_core_init(void)
                (unsigned long)ref_hz, (unsigned long)(1000000000u / PTP_SSINC_NS));
         return;
     }
+    ptp_clock_ready = false;
     ptp_nominal_addend = (uint32_t)(((uint64_t)1u << 32) * (1000000000u / PTP_SSINC_NS) / ref_hz);
     printf("PTP: kernel clock %lu Hz, nominal addend 0x%08lX\r\n",
            (unsigned long)ref_hz, (unsigned long)ptp_nominal_addend);
@@ -109,7 +139,17 @@ void ptp_core_init(void)
 
     /* 8. Latch the initial time - counter starts running here */
     ETH1->MACTSCR |= ETH_MACTSCR_TSINIT;
-    (void)ptp_wait_clear(&ETH1->MACTSCR, ETH_MACTSCR_TSINIT);   /* self-clears when done */
+    if (ptp_wait_clear(&ETH1->MACTSCR, ETH_MACTSCR_TSINIT))   /* self-clears when done */
+    {
+        /* Runs before the scheduler starts, so no critical section: taskENTER_CRITICAL here would
+         * leave interrupts masked (and the HAL tick stopped) until vTaskStartScheduler() */
+        ptp_current_addend = ptp_nominal_addend;
+        ptp_epoch++;
+        ptp_changed_timer_tick = TIM2->CNT;
+        ptp_changed_rtos_tick = xTaskGetTickCount();
+        ptp_changing = false;
+        ptp_clock_ready = true;
+    }
 
     ptp_pps_init_pin();
 
@@ -155,19 +195,39 @@ uint32_t ptp_get_nominal_addend(void)
 
 bool ptp_set_addend(uint32_t addend)
 {
+  if (!ptp_clock_ready || (addend == 0u))
+  {
+    return false;
+  }
+  if (addend == ptp_current_addend)
+  {
+    return true;   /* no rate change, so don't invalidate the DAQ's time mapping */
+  }
   /* A previous update still in flight would make this write ambiguous */
   if (!ptp_wait_clear(&ETH1->MACTSCR, ETH_MACTSCR_TSADDREG))
   {
     return false;
   }
+  ptp_changing = true;
+  __DMB();
   ETH1->MACTSAR = addend;
   ETH1->MACTSCR |= ETH_MACTSCR_TSADDREG;
-  return ptp_wait_clear(&ETH1->MACTSCR, ETH_MACTSCR_TSADDREG);
+  if (!ptp_wait_clear(&ETH1->MACTSCR, ETH_MACTSCR_TSADDREG))
+  {
+    return false;   /* leaves ptp_changing set: the rate is unknown, so snapshots stay invalid */
+  }
+  ptp_change_done(false, addend);
+  return true;
 }
 
 /* Steps the hardware clock by offset_ns (can be negative). One-shot coarse correction. */
 bool ptp_step_time(int64_t offset_ns)
 {
+  if (!ptp_clock_ready)
+  {
+    return false;
+  }
+
   /* Negate in unsigned so INT64_MIN doesn't overflow */
   uint64_t abs_ns = (offset_ns < 0) ? (0u - (uint64_t)offset_ns) : (uint64_t)offset_ns;
   uint32_t sec = (uint32_t)(abs_ns / 1000000000ULL);
@@ -186,11 +246,50 @@ bool ptp_step_time(int64_t offset_ns)
   {
     return false;
   }
+  ptp_changing = true;
+  __DMB();
   ETH1->MACSTSUR = sec;
   ETH1->MACSTNUR = ns | (offset_ns < 0 ? ETH_MACSTNUR_ADDSUB : 0u);
 
   ETH1->MACTSCR |= ETH_MACTSCR_TSUPDT;
-  return ptp_wait_clear(&ETH1->MACTSCR, ETH_MACTSCR_TSUPDT);
+  if (!ptp_wait_clear(&ETH1->MACTSCR, ETH_MACTSCR_TSUPDT))
+  {
+    return false;   /* time is unknown: leave snapshots invalid */
+  }
+  ptp_change_done(true, ptp_current_addend);
+  return true;
+}
+
+bool ptp_clock_snapshot(ptp_clock_snapshot_t *snap)
+{
+  snap->addend = ptp_current_addend;
+  snap->epoch = ptp_epoch;
+  snap->changed_timer_tick = ptp_changed_timer_tick;
+  snap->change_age_ms = (uint32_t)(xTaskGetTickCount() - ptp_changed_rtos_tick) * portTICK_PERIOD_MS;
+
+  /* Seconds/ns/seconds, at most 3 tries: bounded, unlike ptp_read_time(), since the DAQ calls
+   * this inside a critical section */
+  uint32_t sec = 0u, ns = 0u, again = 1u;
+  for (unsigned i = 0; i < 3u; i++)
+  {
+    sec = ETH1->MACSTSR;
+    ns = ETH1->MACSTNR & ETH_MACSTNR_TSSS_Msk;
+    again = ETH1->MACSTSR;
+    if (sec == again)
+    {
+      break;
+    }
+  }
+  snap->time_ns = (uint64_t)sec * 1000000000u + ns;
+  return ptp_clock_ready && !ptp_changing && (sec == again) && (ns < 1000000000u);
+}
+
+void ptp_capture_restarted(void)
+{
+  /* TIM2 restarted from 0: older markers are meaningless, so treat the change as having happened
+   * at the restart, and age it from now */
+  ptp_changed_timer_tick = 0u;
+  ptp_changed_rtos_tick = xTaskGetTickCount();
 }
 
 /* Arms a 1 Hz pulse train starting on a whole second 2 s from now. The train counts ticks and

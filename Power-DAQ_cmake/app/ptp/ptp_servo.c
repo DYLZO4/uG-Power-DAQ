@@ -2,6 +2,7 @@
 #include "eth_ptp.h"
 #include <stdio.h>
 #include "ptp_protocol.h"
+#include "task.h"
 
 /* Offsets larger than this step the clock instead of adjusting frequency.
  * Increase: larger errors are slewed out (slow). Decrease: more frequent time jumps. */
@@ -35,7 +36,23 @@
  * Increase: more accurate pre-load, slower first lock. Decrease: faster lock, larger residual for the PI loop. */
 #define PTP_SERVO_FREQ_EST_BASELINE_NS   4000000000LL   /* 4 s */
 
+/* Lock indication for consumers of the time (ptp_servo_is_locked), not loop control.
+ * Threshold: steady-state offsets through the FS switch are within ~+/-100 ns, so 1 us is
+ * clearly "tracking" while still well under one 30 kHz sample period (33 us).
+ * Count: consecutive good offsets needed, so the first PI updates after a step don't count.
+ * Stale: no Sync for this long (3 missed at 1 Hz) and the time is no longer being disciplined. */
+#define PTP_SERVO_LOCK_THRESHOLD_NS   1000LL
+#define PTP_SERVO_LOCK_COUNT          8u
+#define PTP_SERVO_STALE_MS            3000u
+
 ptp_servo_t g_ptp_servo;
+
+bool ptp_servo_is_locked(void)
+{
+  return (g_ptp_servo.state == PTP_SERVO_LOCKED)
+      && (g_ptp_servo.lock_count >= PTP_SERVO_LOCK_COUNT)
+      && ((xTaskGetTickCount() - g_ptp_servo.last_feed_tick) < pdMS_TO_TICKS(PTP_SERVO_STALE_MS));
+}
 
 void ptp_servo_init(void)
 {
@@ -43,6 +60,7 @@ void ptp_servo_init(void)
   g_ptp_servo.nominal_addend = ptp_get_nominal_addend();
   g_ptp_servo.addend_correction = 0;
   g_ptp_servo.integral_accum = 0;
+  g_ptp_servo.lock_count = 0;
 }
 
 static void ptp_servo_step(int64_t offset_ns)
@@ -70,6 +88,21 @@ static void ptp_servo_start_freq_est(int64_t offset_ns, int64_t master_time_ns)
 void ptp_servo_feed(int64_t offset_ns, int64_t master_time_ns)
 {
   int64_t abs_offset = (offset_ns < 0) ? -offset_ns : offset_ns;
+
+  g_ptp_servo.last_offset_ns = offset_ns;
+  g_ptp_servo.last_feed_tick = xTaskGetTickCount();
+  /* Only PI-loop samples count towards lock; estimation and steps reset it */
+  if ((g_ptp_servo.state == PTP_SERVO_LOCKED) && (abs_offset < PTP_SERVO_LOCK_THRESHOLD_NS))
+  {
+    if (g_ptp_servo.lock_count < PTP_SERVO_LOCK_COUNT)
+    {
+      g_ptp_servo.lock_count++;
+    }
+  }
+  else
+  {
+    g_ptp_servo.lock_count = 0;
+  }
 
   if (g_ptp_servo.state == PTP_SERVO_UNLOCKED)
   {
