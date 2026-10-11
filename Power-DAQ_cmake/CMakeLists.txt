@@ -55,8 +55,8 @@ else()
 endif()
 target_compile_definitions(${CMAKE_PROJECT_NAME} PUBLIC DAQ_BOOT_NEUTRAL_MODE=${DAQ_BOOT_NEUTRAL_MODE})
 
-# Also publish every raw DAQ2 packet (~470/s, ~6.5 Mbit/s) to daq2/<node>/samples. Nothing
-# decodes it yet; the historian only ingests the JSON topics.
+# Also publish every raw DAQ2 packet (~470/s, ~6.3 Mbit/s) to daq2/<node>/samples, which the
+# historian's daq2-ingest service stores at full rate (uG-Historian README section 10).
 option(MQTT_PUBLISH_DAQ2 "Publish raw binary DAQ2 packets over MQTT" OFF)
 target_compile_definitions(${CMAKE_PROJECT_NAME} PUBLIC MQTT_PUBLISH_DAQ2=$<BOOL:${MQTT_PUBLISH_DAQ2}>)
 
