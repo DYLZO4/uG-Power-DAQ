@@ -154,7 +154,7 @@ static void ptp_slave_p2p_try_offset(void)
 
     ptp_print_signed_ns("PTP offset (P2P) = ", offset_ns);
     if (PTP_VERBOSE) { ptp_print_time_of_day(); }
-    ptp_servo_feed(offset_ns, t1_ns);
+    ptp_servo_feed(offset_ns, t1_ns, g_ptp_slave.mean_path_delay_ns);
   }
   else
   {
@@ -304,7 +304,7 @@ void ptp_slave_handle_delay_resp(const ptp_header_t *hdr, const ptp_timestamp_t 
         ptp_print_time_of_day();
       }
 
-      ptp_servo_feed(offset_ns, t1_ns);
+      ptp_servo_feed(offset_ns, t1_ns, delay_ns);
 
       g_ptp_slave.state = PTP_SLAVE_IDLE;
     }

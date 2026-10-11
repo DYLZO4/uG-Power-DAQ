@@ -447,9 +447,10 @@ void daq_debug_task_run(void *arg)
       (unsigned long)g_daq_stats.queue_drops, (unsigned long)g_daq_stats.timestamp_invalid,
       (unsigned long)g_daq_stats.max_processing_cycles, (unsigned long)g_daq_stats.fault,
       (unsigned long)g_daq_stats.restarts, (unsigned)ptp_servo_is_locked());
-    printf("MQTT conn=%lu connfail=%lu json=%lu json_drop=%lu daq2=%lu daq2_drop=%lu cbfail=%lu\r\n",
+    printf("MQTT conn=%lu connfail=%lu json=%lu json_drop=%lu ptp=%lu daq2=%lu daq2_drop=%lu cbfail=%lu\r\n",
       (unsigned long)g_mqtt_stats.connections, (unsigned long)g_mqtt_stats.connect_failures,
       (unsigned long)g_mqtt_stats.json_published, (unsigned long)g_mqtt_stats.json_dropped,
+      (unsigned long)g_mqtt_stats.ptp_published,
       (unsigned long)g_mqtt_stats.daq2_published, (unsigned long)g_mqtt_stats.daq2_dropped,
       (unsigned long)g_mqtt_stats.failures);
     printf("SYS ETH full=%lu txerr=%lu rxdrop=%lu lin=%lu readymax=%lu heapmin=%lu daqstack=%lu ptp_timeouts=%lu\r\n",

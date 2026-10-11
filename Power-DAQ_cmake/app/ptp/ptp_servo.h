@@ -25,12 +25,28 @@ typedef struct {
 
 extern ptp_servo_t g_ptp_servo;
 
+/* Result of the latest servo update, for publishing. Copied out with ptp_servo_status(). */
+typedef struct {
+  uint32_t seq;               /* +1 per update; 0 until the first Sync is measured */
+  int64_t master_time_ns;     /* master's t1 for that Sync, PTP time (TAI) */
+  int64_t offset_ns;          /* measured offset from the master */
+  int64_t path_delay_ns;      /* mean path delay used for it */
+  int32_t freq_ppb;           /* frequency correction applied, relative to the nominal addend */
+  uint8_t state;              /* ptp_servo_state_t after the update */
+  bool locked;                /* ptp_servo_is_locked() after the update */
+  bool stepped;               /* the update stepped the clock */
+} ptp_servo_status_t;
+
 /* Call once at startup, after ptp_core_init() has programmed the nominal addend */
 void ptp_servo_init(void);
 
 /* Feeds a new offset measurement (ns) into the servo. master_time_ns is the master's
- * timestamp (t1) of the same Sync, used as the time base for the frequency estimate. */
-void ptp_servo_feed(int64_t offset_ns, int64_t master_time_ns);
+ * timestamp (t1) of the same Sync, used as the time base for the frequency estimate.
+ * path_delay_ns is only recorded for ptp_servo_status(). */
+void ptp_servo_feed(int64_t offset_ns, int64_t master_time_ns, int64_t path_delay_ns);
+
+/* Copies the latest update's result; safe from any task. False if there hasn't been one. */
+bool ptp_servo_status(ptp_servo_status_t *out);
 
 /* PI loop running, last PTP_SERVO_LOCK_COUNT offsets within PTP_SERVO_LOCK_THRESHOLD_NS, and a
  * Sync within PTP_SERVO_STALE_MS. Flags DAQ timestamps; the loop doesn't use it. */

@@ -10,6 +10,7 @@ typedef struct {
   volatile uint32_t failures;          /* publish callbacks reporting an error */
   volatile uint32_t json_published;    /* one per channel per cycle */
   volatile uint32_t json_dropped;
+  volatile uint32_t ptp_published;   /* one per servo update */
   volatile uint32_t daq2_published;    /* only with MQTT_PUBLISH_DAQ2 */
   volatile uint32_t daq2_dropped;
 } mqtt_stats_t;

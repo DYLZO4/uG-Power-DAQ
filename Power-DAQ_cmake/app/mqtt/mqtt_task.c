@@ -7,6 +7,7 @@
 #include "lwip/apps/mqtt.h"
 #include "lwip/apps/mqtt_opts.h"
 #include "node_config.h"
+#include "ptp_servo.h"
 #include "FreeRTOS.h"
 #include "task.h"
 #include <stdio.h>
@@ -66,6 +67,7 @@ typedef struct {
 } json_cycle_t;
 
 static json_cycle_t cycle;
+static uint32_t ptp_status_seq;   /* last servo update published */
 
 /* --- Payload building --- */
 
@@ -132,6 +134,77 @@ static void mqtt_connection_cb(mqtt_client_t *c, void *arg, mqtt_connection_stat
     } else {
         g_mqtt_stats.connect_failures++;
         printf("MQTT connection lost/refused: %d\n", status);
+    }
+}
+
+/* Appends a signed 64-bit integer. newlib-nano printf has no %lld, and offsets before the first
+ * clock step can be ~1e18 ns. */
+static int append_i64(char *buf, size_t buf_len, size_t pos, int64_t value)
+{
+    char digits[21];
+    size_t n = 0;
+    uint64_t u = (value < 0) ? (uint64_t)0 - (uint64_t)value : (uint64_t)value;
+    do {
+        digits[n++] = (char)('0' + (u % 10u));
+        u /= 10u;
+    } while (u != 0u);
+    if (value < 0) {
+        digits[n++] = '-';
+    }
+    if ((pos + n) >= buf_len) {
+        return (int)n;   /* caller detects truncation from pos */
+    }
+    for (size_t i = 0; i < n; i++) {
+        buf[pos + i] = digits[n - 1u - i];
+    }
+    buf[pos + n] = '\0';
+    return (int)n;
+}
+
+/* Publishes the servo's latest update once, as JSON on TOPIC_PTP_STATUS */
+static void ptp_status_publish(void)
+{
+    ptp_servo_status_t s;
+    if (!ptp_servo_status(&s) || (s.seq == ptp_status_seq)) {
+        return;
+    }
+    ptp_status_seq = s.seq;
+
+    /* Same timescale handling as the waveform bursts; before lock the master time can be small */
+    int64_t ts = (s.master_time_ns >= (int64_t)TAI_UTC_OFFSET_NS)
+               ? (s.master_time_ns - (int64_t)TAI_UTC_OFFSET_NS) : 0;
+    /* Worst case is ~160 bytes; each step checks for room so a short buffer drops, not overflows */
+    static char payload[192];
+    const size_t cap = sizeof(payload);
+    size_t pos = 0;
+    const char *keys[3] = {"{\"ts\":", ",\"offset_ns\":", ",\"path_delay_ns\":"};
+    const int64_t vals[3] = {ts, s.offset_ns, s.path_delay_ns};
+    for (unsigned i = 0; (i < 3u) && (pos < cap); i++) {
+        pos += (size_t)snprintf(&payload[pos], cap - pos, "%s", keys[i]);
+        if (pos < cap) {
+            pos += (size_t)append_i64(payload, cap, pos, vals[i]);
+        }
+    }
+    /* locked/stepped as 0/1: Telegraf's JSON parser drops booleans */
+    if (pos < cap) {
+        pos += (size_t)snprintf(&payload[pos], cap - pos,
+                                ",\"freq_ppb\":%ld,\"state\":%u,\"locked\":%u,\"stepped\":%u}",
+                                (long)s.freq_ppb, (unsigned)s.state, s.locked ? 1U : 0U,
+                                s.stepped ? 1U : 0U);
+    }
+    if (pos >= sizeof(payload)) {
+        g_mqtt_stats.json_dropped++;
+        return;
+    }
+    LOCK_TCPIP_CORE();
+    err_t err = mqtt_client_is_connected(client)
+              ? mqtt_publish(client, TOPIC_PTP_STATUS, payload, (u16_t)pos, 0, 0, mqtt_pub_request_cb, NULL)
+              : ERR_CONN;
+    UNLOCK_TCPIP_CORE();
+    if (err == ERR_OK) {
+        g_mqtt_stats.ptp_published++;
+    } else {
+        g_mqtt_stats.json_dropped++;
     }
 }
 
@@ -268,6 +341,9 @@ void mqtt_task_run(void *pvParameters)
 
     for (;;) {
         bool connected = mqtt_service_connection(&ci, &broker_ip);
+        if (connected) {
+            ptp_status_publish();
+        }
 
         if (connected && !want_cycle && ((xTaskGetTickCount() - last_json) >= pdMS_TO_TICKS(JSON_INTERVAL_MS))) {
             want_cycle = true;

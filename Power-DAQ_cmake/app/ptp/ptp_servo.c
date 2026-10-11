@@ -43,6 +43,8 @@
 #define PTP_SERVO_STALE_MS            3000u
 
 ptp_servo_t g_ptp_servo;
+static ptp_servo_status_t servo_status;
+static bool stepped_this_update;
 
 bool ptp_servo_is_locked(void)
 {
@@ -67,6 +69,7 @@ static void ptp_servo_step(int64_t offset_ns)
   /* Keep the learned frequency (integral); only the P term is stale after a step */
   g_ptp_servo.addend_correction = (int32_t)(g_ptp_servo.integral_accum / PTP_SERVO_KI_DEN);
   ptp_set_addend(g_ptp_servo.nominal_addend + (uint32_t)g_ptp_servo.addend_correction);
+  stepped_this_update = true;
   ptp_print_signed_ns("PTP servo: STEP applied, offset was ", offset_ns);
   ptp_pps_start();
 }
@@ -82,7 +85,7 @@ static void ptp_servo_start_freq_est(int64_t offset_ns, int64_t master_time_ns)
   g_ptp_servo.state = PTP_SERVO_FREQ_EST;
 }
 
-void ptp_servo_feed(int64_t offset_ns, int64_t master_time_ns)
+static void ptp_servo_update(int64_t offset_ns, int64_t master_time_ns)
 {
   int64_t abs_offset = (offset_ns < 0) ? -offset_ns : offset_ns;
 
@@ -183,4 +186,32 @@ void ptp_servo_feed(int64_t offset_ns, int64_t master_time_ns)
     PTP_TRACE("PTP servo: p_term=%ld integral=%ld addend_correction=%ld\r\n",
            (long)p_term, (long)(g_ptp_servo.integral_accum / PTP_SERVO_KI_DEN), (long)g_ptp_servo.addend_correction);
   }
+}
+
+void ptp_servo_feed(int64_t offset_ns, int64_t master_time_ns, int64_t path_delay_ns)
+{
+  stepped_this_update = false;
+  ptp_servo_update(offset_ns, master_time_ns);
+
+  ptp_servo_status_t next;
+  next.master_time_ns = master_time_ns;
+  next.offset_ns = offset_ns;
+  next.path_delay_ns = path_delay_ns;
+  next.freq_ppb = (int32_t)(((int64_t)g_ptp_servo.addend_correction * 1000000000LL)
+                            / (int64_t)g_ptp_servo.nominal_addend);
+  next.state = (uint8_t)g_ptp_servo.state;
+  next.locked = ptp_servo_is_locked();
+  next.stepped = stepped_this_update;
+  taskENTER_CRITICAL();
+  next.seq = servo_status.seq + 1u;
+  servo_status = next;
+  taskEXIT_CRITICAL();
+}
+
+bool ptp_servo_status(ptp_servo_status_t *out)
+{
+  taskENTER_CRITICAL();
+  *out = servo_status;
+  taskEXIT_CRITICAL();
+  return out->seq != 0u;
 }
