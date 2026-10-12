@@ -20,6 +20,7 @@
 #include "lwip/netifapi.h"
 #include "ptp_eth_hooks.h"
 #include "ptp_slave.h"
+#include "eth_stats.h"
 
 #include "stm32_hal.h"
 #include "mx_lwip.h"
@@ -60,8 +61,8 @@ typedef enum
   ERR_MSG,           /**< Error message. */
   DATA_HW_EVENT,     /**< Hardware data event (incoming RX). */
   MW_OUTPUT_BUFFER,  /**< Middleware output buffer to be transmitted. */
-  PTP_SEND_DELAY_REQ,  /* */
-  PTP_SEND_PDELAY_REQ  /* */
+  PTP_SEND_DELAY_REQ,  /**< Send a Delay_Req (posted by the PTP timer). */
+  PTP_SEND_PDELAY_REQ  /**< Send a Pdelay_Req (posted by the PTP timer). */
 } data_worker_msg_type_t;
 
 /**
@@ -144,6 +145,11 @@ static hal_eth_buffer_t *eth_tx_buffer = NULL;
   * @brief Handle for the data worker FreeRTOS task.
   */
 static TaskHandle_t data_worker_task = NULL;
+/* Set by the ETH IRQ, drained by the data worker. Kept out of the TX queue so a full queue
+ * can't lose an RX event and stall reception. */
+static hal_eth_handle_t *volatile event_eth;
+static volatile uint32_t event_channels;
+eth_pipeline_stats_t g_eth_pipeline_stats;
 
 /**
   * @brief Handle for the link monitor FreeRTOS task.
@@ -643,7 +649,7 @@ void data_worker_thread(void *arg)
   hal_eth_tx_pkt_config_t tx_pkt_conf = {0};
   lwip_eth_interface_netif_context_t *p_netif_context;
 
-  tx_pkt_conf.attributes = HAL_ETH_TX_PKT_CTRL_CSUM | HAL_ETH_TX_PKT_CTRL_CRCPAD | HAL_ETH_TX_PKT_CTRL_TIMESTAMP;
+  tx_pkt_conf.attributes = HAL_ETH_TX_PKT_CTRL_CSUM | HAL_ETH_TX_PKT_CTRL_CRCPAD;
   tx_pkt_conf.crc_pad_ctrl = HAL_ETH_TX_PKT_CRC_PAD_INSERT;
   tx_pkt_conf.csum_ctrl = HAL_ETH_TX_PKT_CSUM_PAYLOAD_HEADER_INSERT;
 
@@ -651,7 +657,14 @@ void data_worker_thread(void *arg)
 
   while (RunDataWorkerThread == pdTRUE)
   {
-    ulTaskNotifyTake(true, portMAX_DELAY);
+    ulTaskNotifyTake(true, pdMS_TO_TICKS(1));
+    /* The 1 ms timeout also retries an RX timestamp context descriptor the DMA still owned */
+    taskENTER_CRITICAL();
+    hal_eth_handle_t *hw = event_eth;
+    uint32_t channels = event_channels;
+    event_channels = 0;
+    taskEXIT_CRITICAL();
+    if (hw) HAL_ETH_ExecDataHandler(hw, channels | HAL_ETH_RX_CHANNEL_0 | HAL_ETH_TX_CHANNEL_0, &output_channel_mask);
     while (xQueueReceive(data_worker_queue, &message, (TickType_t) 0) == true)
     {
       if (message.type == DATA_HW_EVENT)
@@ -661,6 +674,11 @@ void data_worker_thread(void *arg)
       else if (message.type == MW_OUTPUT_BUFFER)
       {
         p_netif_context = (lwip_eth_interface_netif_context_t *)message.netif->state;
+        tx_pkt_conf.attributes = HAL_ETH_TX_PKT_CTRL_CSUM | HAL_ETH_TX_PKT_CTRL_CRCPAD;
+        uint8_t type_bytes[14];
+        if (pbuf_copy_partial(message.pbuf, type_bytes, 14, 0) == 14 &&
+            type_bytes[12] == 0x88 && type_bytes[13] == 0xF7)
+          tx_pkt_conf.attributes |= HAL_ETH_TX_PKT_CTRL_TIMESTAMP;
 
         /* foreach pbuf in the linked list */
         for (pbuf = message.pbuf, buffer_count = 0;
@@ -681,6 +699,7 @@ void data_worker_thread(void *arg)
           tx_pkt_conf.vlan_ctrl = HAL_ETH_TX_PKT_VLAN_INSERT;
         }
 
+        TickType_t tx_start = xTaskGetTickCount();
         do
         {
           hal_status = HAL_ETH_RequestTx(p_netif_context->p_hardware->p_eth,
@@ -689,8 +708,15 @@ void data_worker_thread(void *arg)
           if (hal_status == HAL_BUSY)
           {
             HAL_ETH_ExecDataHandler(p_netif_context->p_hardware->p_eth, p_netif_context->tx_channel_id, &output_channel_mask);
+            if (xTaskGetTickCount() - tx_start >= pdMS_TO_TICKS(20)) {
+              ++g_eth_pipeline_stats.tx_busy_timeouts; break;
+            }
+            vTaskDelay(pdMS_TO_TICKS(1));
           }
         } while (hal_status == HAL_BUSY);
+        if (hal_status != HAL_OK) {
+          ++g_eth_pipeline_stats.tx_errors; pbuf_free(message.pbuf);
+        }
 
       }
       else if (message.type == PTP_SEND_DELAY_REQ)
@@ -728,7 +754,7 @@ void rx_allocate_cb(hal_eth_handle_t *p_eth, uint32_t channel,
   else
   {
     *p_rx_buffer = NULL;
-    LWIP_ASSERT("pbuf_alloc(PBUF_POOL) != NULL", (p != NULL));
+    ++g_eth_pipeline_stats.rx_drops;
   }
 }
 
@@ -739,70 +765,37 @@ void rx_allocate_cb(hal_eth_handle_t *p_eth, uint32_t channel,
   *         An ethernet frame can be sent in several buffers.
   *         The last part has a specific status flag that indicates the full
   *         transfer is complete.
-  * @param  heth: ETH handle
-  * @retval None
+  * @note  p_data is the head of the whole chain: free it once, on the last descriptor.
   */
 hal_status_t tx_complete_cb(hal_eth_handle_t *p_eth, uint32_t channel,
                             void *tx_pkt_addr, hal_eth_tx_cb_pkt_data_t tx_pkt_data)
 {
-  /* if it is the last buffer of full frame, free all the linked list of pbufs */
-  /* pbuf_free(pbuf); */ /* one call to pbuf_free() on first pbuf frees the entire chain */
-
-  /* handle the channel */
-
-  /* handle the buffer */
-  struct pbuf *pbuf = NULL;
-  if (tx_pkt_data.errors == 0) /* to be checked */
-  {
-    if ((tx_pkt_data.status & HAL_ETH_TX_STATUS_LD) == HAL_ETH_TX_STATUS_LD)
-    {
-
-      ptp_eth_handle_tx_complete(tx_pkt_data);
-
-      /* if it is the last buffer of full frame, free all the linked list of pbufs */
-      if (tx_pkt_data.p_data != NULL)
-      {
-        /* the first LwIP pbuf in the chain was recorded in tx_pkt_data.p_data. */
-        pbuf = (struct pbuf *)tx_pkt_data.p_data;
-        /* free the entire pbuf chain */
-        pbuf_free(pbuf);
-      }
-      else
-      {
-        LWIP_ASSERT("tx_pkt_data.status == HAL_ETH_TX_STATUS_LD and tx_pkt_data.p_data != NULL",
-                    (tx_pkt_data.p_data != NULL));
-      }
-    }
-  }
-  else
-  {
-    LWIP_ASSERT("tx_pkt_data.errors == 0", (tx_pkt_data.errors == 0));
+  (void)p_eth; (void)channel; (void)tx_pkt_addr;
+  if (tx_pkt_data.errors) ++g_eth_pipeline_stats.tx_errors;
+  if (tx_pkt_data.status & HAL_ETH_TX_STATUS_LD) {
+    if (!tx_pkt_data.errors) ptp_eth_handle_tx_complete(tx_pkt_data);
+    ++g_eth_pipeline_stats.tx_completed;
+    /* Release the TX reference even when the frame failed */
+    if (tx_pkt_data.p_data) pbuf_free((struct pbuf *)tx_pkt_data.p_data);
   }
   return HAL_OK;
 }
 
 void data_event_cb(hal_eth_handle_t *p_eth, uint32_t channel)
 {
-  BaseType_t xHigherPriorityTaskWoken1 = false;
   BaseType_t xHigherPriorityTaskWoken2 = false;
-  data_worker_message_t message;
-  message.type = DATA_HW_EVENT;
-  message.channels_set = channel;
-  message.pbuf = NULL;
-  message.netif = NULL;
-  message.p_eth = p_eth;
-
-  /* just send a message to the data worker thread that will do the actual processing */
-  xQueueSendFromISR(data_worker_queue, &message, &xHigherPriorityTaskWoken1);
+  event_eth = p_eth;
+  event_channels |= channel;
+  ++g_eth_pipeline_stats.hw_events;
   vTaskNotifyGiveFromISR(data_worker_task, &xHigherPriorityTaskWoken2);
-  portYIELD_FROM_ISR((xHigherPriorityTaskWoken1) || (xHigherPriorityTaskWoken2));
+  portYIELD_FROM_ISR(xHigherPriorityTaskWoken2);
 }
 
 /**
   * @brief  Ethernet Rx Transfer completed callback.
   *         Called from HAL_ETH_ExecHandler() when some data was received on a channel.
-  * @param  heth: ETH handle
-  * @retval None
+  * @retval HAL_OK always: a frame that can't be delivered is dropped and counted, since
+  *         retrying would re-feed a chain that has already been modified.
   */
 hal_status_t rx_complete_cb(hal_eth_handle_t *p_eth, uint32_t channel,
                             void *rx_pkt_address, uint32_t rx_pkt_size,
@@ -815,8 +808,17 @@ hal_status_t rx_complete_cb(hal_eth_handle_t *p_eth, uint32_t channel,
   hal_status_t hal_status = HAL_OK;
   err_t lwip_err = ERR_OK;
 
+  if (!pbuf || channel_idx >= MX_LWIP_MAX_INTERFACE_NB) {
+    ++g_eth_pipeline_stats.rx_drops;
+    if (pbuf) pbuf_free(pbuf);
+    return HAL_OK;
+  }
   if (rx_pkt_data.errors)
   {
+    ++g_eth_pipeline_stats.rx_drops;
+    if (first_pbuf_table[channel_idx] && first_pbuf_table[channel_idx] != pbuf)
+      pbuf_free(first_pbuf_table[channel_idx]);
+    first_pbuf_table[channel_idx] = NULL;
     pbuf_free(pbuf);
   }
   else
@@ -845,7 +847,9 @@ hal_status_t rx_complete_cb(hal_eth_handle_t *p_eth, uint32_t channel,
     else
     {
       /* Chain pbuf is not first chunk of received frame */
+      if (!first_pbuf) { pbuf_free(pbuf); ++g_eth_pipeline_stats.rx_drops; return HAL_OK; }
       pbuf_chain(first_pbuf, pbuf);
+      pbuf_free(pbuf); /* pbuf_chain took its own reference */
     }
 
 
@@ -861,7 +865,7 @@ hal_status_t rx_complete_cb(hal_eth_handle_t *p_eth, uint32_t channel,
 
       if ((rx_pkt_data.status & HAL_ETH_RX_STATUS_TSA) != 0UL)
       {
-        printf("RX TS captured: sec=%lu ns=%lu size=%lu\r\n",
+        PTP_TRACE("RX TS captured: sec=%lu ns=%lu size=%lu\r\n",
                rx_pkt_data.timestamp_high, rx_pkt_data.timestamp_low, rx_pkt_size);
       }
 
@@ -870,7 +874,6 @@ hal_status_t rx_complete_cb(hal_eth_handle_t *p_eth, uint32_t channel,
       if (p_netif != NULL)
       {
         lwip_err = p_netif->input(first_pbuf, p_netif);
-        LWIP_ASSERT("rx_complete_cb() p_netif->input() lwip_err == ERR_OK", lwip_err == ERR_OK);
       }
       else
       {
@@ -881,7 +884,10 @@ hal_status_t rx_complete_cb(hal_eth_handle_t *p_eth, uint32_t channel,
 
       if (lwip_err != ERR_OK)
       {
-        hal_status = HAL_BUSY;
+        /* TCPIP mailbox full: drop rather than retry */
+        ++g_eth_pipeline_stats.rx_drops;
+        pbuf_free(first_pbuf); first_pbuf_table[channel_idx] = NULL;
+        hal_status = HAL_OK;
       }
       else
       {
@@ -898,18 +904,29 @@ hal_status_t rx_complete_cb(hal_eth_handle_t *p_eth, uint32_t channel,
 
 err_t lwip_eth_interface_low_level_output(struct netif *netif, struct pbuf *p)
 {
-  struct pbuf *q = NULL;
   BaseType_t rtos_val = pdPASS;
   data_worker_message_t message;
 
-  LWIP_ASSERT("pbuf_clen < MX_LWIP_MAX_ETH_TX_BUFFERS", pbuf_clen(p) < MX_LWIP_MAX_ETH_TX_BUFFERS);
+  if (!p) return ERR_BUF;
 
-  /* Increment the reference counter of the pbufs
-     to avoid them being re-used immediately by LwIP.
-     They will be freed with pbuf_free() in last TX complete callback */
-  for (q = p; q != NULL; q = q->next)
+  if (pbuf_clen(p) > MX_LWIP_MAX_ETH_TX_BUFFERS)
   {
-    pbuf_ref(q);
+    /* More fragments than TX buffer slots (TCP coalescing many small MQTT writes does this).
+     * Rejecting it would make TCP retransmit the same chain forever and stall the connection,
+     * so send a contiguous copy instead. The copy is ours alone: its allocation reference is
+     * the one the TX completion callback releases. */
+    p = pbuf_clone(PBUF_RAW, PBUF_RAM, p);
+    if (p == NULL)
+    {
+      ++g_eth_pipeline_stats.queue_full;
+      return ERR_MEM;
+    }
+    ++g_eth_pipeline_stats.tx_linearized;
+  }
+  else
+  {
+    /* Released by the TX completion callback, or below if it can't be queued */
+    pbuf_ref(p);
   }
 
   message.type = MW_OUTPUT_BUFFER;
@@ -918,14 +935,17 @@ err_t lwip_eth_interface_low_level_output(struct netif *netif, struct pbuf *p)
 
   rtos_val = xQueueSend(data_worker_queue, &message, pdMS_TO_TICKS(MX_LWIP_DATA_WORKER_QUEUE_TX_TIMEOUT_MS));
 
-  LWIP_ASSERT("xQueueSend() == pdPASS", rtos_val == pdPASS);
   if (rtos_val == pdPASS)
   {
+    ++g_eth_pipeline_stats.queued;
+    uint32_t depth = uxQueueMessagesWaiting(data_worker_queue);
+    if (depth > g_eth_pipeline_stats.queue_high_water) g_eth_pipeline_stats.queue_high_water = depth;
     xTaskNotifyGive(data_worker_task);
     return ERR_OK;
   }
   else
   {
+    pbuf_free(p); ++g_eth_pipeline_stats.queue_full;
     return ERR_MEM;
   }
 }
@@ -1184,7 +1204,7 @@ err_t lwip_eth_interface_init(void)
 
   if ((err == ERR_OK) && (eth_tx_buffer == NULL))
   {
-    eth_tx_buffer = pvPortMalloc(MX_LWIP_MAX_ETH_TX_BUFFERS * sizeof(hal_eth_buffer_t *));
+    eth_tx_buffer = pvPortMalloc(MX_LWIP_MAX_ETH_TX_BUFFERS * sizeof(*eth_tx_buffer));
     if (eth_tx_buffer == NULL)
     {
       LWIP_ASSERT("eth_tx_buffer creation failed", eth_tx_buffer);
@@ -1325,13 +1345,15 @@ void lwip_eth_interface_link_monitor_event_notify_from_isr(void)
   }
 }
 
-void eth_interface_post_ptp_delay_req(void)
+bool eth_interface_post_ptp_delay_req(void)
 {
   data_worker_message_t message = {0};
   message.type = PTP_SEND_DELAY_REQ;
 
-  xQueueSend(data_worker_queue, &message, 0);
+  bool queued = xQueueSend(data_worker_queue, &message, 0) == pdPASS;
+  if (!queued) ++g_eth_pipeline_stats.ptp_queue_drops;
   xTaskNotifyGive(data_worker_task);
+  return queued;
 }
 
 void eth_interface_post_ptp_pdelay_req(void)
@@ -1339,7 +1361,7 @@ void eth_interface_post_ptp_pdelay_req(void)
   data_worker_message_t message = {0};
   message.type = PTP_SEND_PDELAY_REQ;
 
-  xQueueSend(data_worker_queue, &message, 0);
+  if (xQueueSend(data_worker_queue, &message, 0) != pdPASS) ++g_eth_pipeline_stats.ptp_queue_drops;
   xTaskNotifyGive(data_worker_task);
 }
 

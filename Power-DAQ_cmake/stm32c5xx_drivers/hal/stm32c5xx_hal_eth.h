@@ -2113,6 +2113,12 @@ typedef struct
   hal_eth_rx_descriptor_list_t      rx_desc_list;          /*!< DMA Channel Rx descriptor wrapper: holds
                                                                 all Rx descriptors
                                                                 list addresses and current descriptor index  */
+  /* Local edit: RX packet held across ETH_ExecRxDataHandler() calls until its timestamp context
+   * descriptor is readable. Cleared on channel start; reported as an error on stop. */
+  uint8_t pending_timestamp_valid;
+  hal_eth_rx_cb_pkt_data_t pending_timestamp_data;
+  void *pending_timestamp_address;
+  uint32_t pending_timestamp_size;
 
   uint32_t                          rx_buff_size_byte;     /*!< Rx buffers specified in bytes
                                                               The maximum buffer size is limited to 16 Kbytes.

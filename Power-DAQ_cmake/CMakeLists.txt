@@ -24,6 +24,7 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
   app/ptp/ptp_eth_hooks.c
   app/daq/daq_task.c
   app/mqtt/mqtt_task.c
+  app/rtos_hooks.c
 )
 
 target_include_directories(${CMAKE_PROJECT_NAME} PUBLIC
@@ -36,10 +37,28 @@ target_include_directories(${CMAKE_PROJECT_NAME} PUBLIC
 
 target_compile_definitions(${CMAKE_PROJECT_NAME} PUBLIC
   # Add additional defined symbols here
-  # lwIP MQTT: room for one publish per channel (6 x ~250 B) per cycle; lwipopts_user.h is regen-owned
-  MQTT_OUTPUT_RINGBUF_SIZE=2048
-  MQTT_REQ_MAX_IN_FLIGHT=8
+  # lwIP/MQTT buffer sizes are in generated/middleware/lwipopts_user.h
 )
+
+# Sampling layout at boot: six = VA..VC + IA..IC; backend = also raw VN/IN; mcu = also subtract
+# interpolated VN from the phase voltages on the MCU
+set(DAQ_SHIELD_PROFILE "six" CACHE STRING "Shield sampling: six, backend or mcu")
+set_property(CACHE DAQ_SHIELD_PROFILE PROPERTY STRINGS six backend mcu)
+if(DAQ_SHIELD_PROFILE STREQUAL "six")
+  set(DAQ_BOOT_NEUTRAL_MODE 0)
+elseif(DAQ_SHIELD_PROFILE STREQUAL "backend")
+  set(DAQ_BOOT_NEUTRAL_MODE 1)
+elseif(DAQ_SHIELD_PROFILE STREQUAL "mcu")
+  set(DAQ_BOOT_NEUTRAL_MODE 2)
+else()
+  message(FATAL_ERROR "DAQ_SHIELD_PROFILE must be six, backend or mcu")
+endif()
+target_compile_definitions(${CMAKE_PROJECT_NAME} PUBLIC DAQ_BOOT_NEUTRAL_MODE=${DAQ_BOOT_NEUTRAL_MODE})
+
+# Also publish every raw DAQ2 packet (~470/s, ~6.3 Mbit/s) to daq2/<node>/samples, which the
+# historian's daq2-ingest service stores at full rate (uG-Historian README section 10).
+option(MQTT_PUBLISH_DAQ2 "Publish raw binary DAQ2 packets over MQTT" OFF)
+target_compile_definitions(${CMAKE_PROJECT_NAME} PUBLIC MQTT_PUBLISH_DAQ2=$<BOOL:${MQTT_PUBLISH_DAQ2}>)
 
 target_compile_options(${CMAKE_PROJECT_NAME} PUBLIC
   # Add additional compiler flags here

@@ -95,10 +95,11 @@ err_t lwip_eth_interface_low_level_init(struct netif *p_netif);
 err_t lwip_eth_interface_low_level_deinit(struct netif *p_netif);
 
 /**
- * @brief Transmit an Ethernet frame (called by LwIP stack).
+ * @brief Queue an Ethernet frame for the data worker without blocking.
  * @param[in] netif Pointer to the LwIP network interface.
  * @param[in] p Pointer to the pbuf list containing the frame.
- * @return ERR_OK if the packet could be sent, ERR_BUF otherwise.
+ * @return ERR_OK if queued (not yet sent), ERR_MEM if the queue is full. The caller keeps its
+ * own reference to p either way. Not for ISRs.
  */
 err_t lwip_eth_interface_low_level_output(struct netif *netif, struct pbuf *p);
    
@@ -111,7 +112,9 @@ err_t lwip_eth_interface_low_level_output(struct netif *netif, struct pbuf *p);
  */
 void lwip_eth_interface_link_monitor_event_notify_from_isr(void);
 
-void eth_interface_post_ptp_delay_req(void);
+/** @brief Ask the data worker to send a Delay_Req. @return false if the queue was full. */
+bool eth_interface_post_ptp_delay_req(void);
+/** @brief Ask the data worker to send a Pdelay_Req. */
 void eth_interface_post_ptp_pdelay_req(void);
 
 #ifdef __cplusplus

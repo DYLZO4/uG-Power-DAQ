@@ -38,6 +38,9 @@
 #define PTP_DELAY_MECHANISM_P2P     1
 #define PTP_ACTIVE_DELAY_MECHANISM  PTP_DELAY_MECHANISM_P2P
 
+/* TAI - UTC used until the master's Announce gives one (37 s since 2017-01-01) */
+#define PTP_DEFAULT_UTC_OFFSET_S  37
+
 typedef enum {
   PTP_SLAVE_IDLE = 0,
   PTP_SLAVE_WAIT_FOLLOWUP,
@@ -85,6 +88,11 @@ typedef struct {
   ptp_port_identity_t local_identity;
   ptp_port_identity_t master_identity;  /* learned from Sync's source_port_identity */
 
+  /* The master's last Announce, packed so other tasks can read it in one load:
+   * bit 0 received, bit 1 ptpTimescale, bit 2 currentUtcOffsetValid, bits 16..31 currentUtcOffset.
+   * Cleared when the master changes. */
+  volatile uint32_t announce_word;
+
   struct netif *p_netif;
   TimerHandle_t delay_req_timer;
   TimerHandle_t delay_resp_timeout_timer;   /* bounds time spent in PTP_SLAVE_WAIT_DELAY_RESP */
@@ -103,6 +111,24 @@ void ptp_slave_init(struct netif *p_netif);
 /* origin_ts is only used for one-step Sync */
 void ptp_slave_handle_sync(const ptp_header_t *hdr, const ptp_timestamp_t *origin_ts, ptp_timestamp_t t2);
 void ptp_slave_handle_followup(const ptp_header_t *hdr, const ptp_timestamp_t *precise_origin_ts);
+
+/* currentUtcOffset is the Announce body's int16 at offset 44 */
+void ptp_slave_handle_announce(const ptp_header_t *hdr, int16_t current_utc_offset);
+
+typedef struct {
+  bool    received;          /* an Announce from the current master has arrived */
+  bool    ptp_timescale;     /* the master's time is TAI; otherwise ARB */
+  bool    utc_offset_valid;
+  int16_t utc_offset_s;      /* TAI - UTC */
+} ptp_announce_info_t;
+
+/* Safe from any task */
+ptp_announce_info_t ptp_slave_announce_info(void);
+
+/* TAI - UTC to subtract from PTP time, per the master's Announce: its currentUtcOffset, or 0 on an
+ * ARB timescale. False (and *offset_s untouched) until an Announce gives a usable value; callers
+ * then fall back to PTP_DEFAULT_UTC_OFFSET_S. Safe from any task. */
+bool ptp_slave_utc_offset(int16_t *offset_s);
 
 /* Sends a Delay_Req after a random delay in [0, 2^PTP_LOG_MIN_DELAY_REQ_INTERVAL) s */
 void ptp_slave_schedule_delay_req(void);

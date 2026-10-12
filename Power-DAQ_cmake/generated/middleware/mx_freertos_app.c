@@ -22,7 +22,7 @@
 #include "mqtt_task.h"
 
 /* Private define ------------------------------------------------------------*/
-#define DAQTask_stack_size  512U
+#define DAQTask_stack_size  1024U   /* local edit */
 #define MQTTTask_stack_size  1024U
 
 /* Private typedef -----------------------------------------------------------*/
@@ -48,9 +48,15 @@ int32_t app_synctasks_init (void)
 {
   BaseType_t ret;
 
+  /* Local edit: queues and packet pool before the tasks that use them */
+  if (!daq_pipeline_init())
+  {
+      return -1;
+  }
+
   /* DAQTask creation-------------------------------------*/
   ret = xTaskCreate(StartDAQTask, "DAQTask", DAQTask_stack_size,
-                    (void*) NULL, 3, &DAQTask_Handle);
+                    (void*) NULL, 26, &DAQTask_Handle);   /* local edit, see lwipopts_user.h */
 
   if (ret != pdPASS)
   {
@@ -59,8 +65,15 @@ int32_t app_synctasks_init (void)
 
   /* MQTTTask creation-------------------------------------*/
   ret = xTaskCreate(StartMQTTTask, "MQTTTask", MQTTTask_stack_size,
-                    (void*) NULL, 0, &MQTTTask_Handle);
+                    (void*) NULL, 8, &MQTTTask_Handle);   /* local edit */
 
+  if (ret != pdPASS)
+  {
+      return -1;
+  }
+
+  /* Local edit: once-a-second DAQ/network counters on the UART, lowest priority */
+  ret = xTaskCreate(daq_debug_task_run, "DAQStats", 512, NULL, 1, NULL);
   if (ret != pdPASS)
   {
       return -1;

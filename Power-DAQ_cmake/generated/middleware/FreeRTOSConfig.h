@@ -32,7 +32,9 @@
 #define FREERTOS_CONFIG_H
 
 #define configENABLE_MPU                              0U
-#define configENABLE_FPU                              0U
+/* Local edit, re-apply after "Generate Code": the build is -mfloat-abi=hard, so with 0 the port
+ * doesn't save s16-s31/FPSCR on a context switch and tasks using floats corrupt each other. */
+#define configENABLE_FPU                              1U
 #define configUSE_TICKLESS_IDLE                       0U
 #define configUSE_PREEMPTION                          1U
 #define configUSE_TIME_SLICING                        1U
@@ -47,7 +49,7 @@
 #define configUSE_EVENT_GROUPS                        1U
 #define configUSE_STREAM_BUFFERS                      0U
 #define configUSE_TIMERS                              1U
-#define configTIMER_TASK_PRIORITY                     2U
+#define configTIMER_TASK_PRIORITY                     10U  /* local edit: above MQTT (8), below TCPIP/ETH/DAQ */
 #define configTIMER_QUEUE_LENGTH                      10U
 /* Was 128 (512B) - already razor-thin for the E2E delay-timeout+printf path alone; the P2P
  * peer-delay timers added a second recurring timer callback on this same task and pushed it
@@ -87,7 +89,7 @@ PRIORITY THAN THIS! (higher priorities are lower numeric values). */
 /* Memory allocation related definitions. */
 #define configSUPPORT_STATIC_ALLOCATION               0U
 #define configSUPPORT_DYNAMIC_ALLOCATION              1U
-#define configTOTAL_HEAP_SIZE                         (size_t)40960U
+#define configTOTAL_HEAP_SIZE                         (size_t)49152U  /* local edit: DAQ queues/tasks */
 #define configAPPLICATION_ALLOCATED_HEAP              0U
 #define configSTACK_ALLOCATION_FROM_SEPARATE_HEAP     0U
 #define configHEAP_CLEAR_MEMORY_ON_FREE               0U
@@ -118,8 +120,9 @@ PRIORITY THAN THIS! (higher priorities are lower numeric values). */
 /* Hook and callback function related definitions. */
 #define configUSE_IDLE_HOOK                           0U
 #define configUSE_TICK_HOOK                           0U
-#define configCHECK_FOR_STACK_OVERFLOW                0U
-#define configUSE_MALLOC_FAILED_HOOK                  0U
+/* Local edit: hooks in app/rtos_hooks.c */
+#define configCHECK_FOR_STACK_OVERFLOW                2U
+#define configUSE_MALLOC_FAILED_HOOK                  1U
 #define configUSE_DAEMON_TASK_STARTUP_HOOK            0U
 #define configUSE_SB_COMPLETED_CALLBACK               0U
 

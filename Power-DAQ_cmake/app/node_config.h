@@ -38,6 +38,11 @@
 #define TOPIC_CURRENT_A    "microgrid/" NODE_ID "/current/phase_a"
 #define TOPIC_CURRENT_B    "microgrid/" NODE_ID "/current/phase_b"
 #define TOPIC_CURRENT_C    "microgrid/" NODE_ID "/current/phase_c"
-#define TOPIC_HEARTBEAT    "microgrid/" NODE_ID "/status/heartbeat"
+/* One message per Sync: offset, path delay, frequency correction and lock state */
+#define TOPIC_PTP_STATUS   "microgrid/" NODE_ID "/ptp_status/servo"
+/* No longer published; only cleared on connect (see mqtt_connection_cb) */
+#define TOPIC_LEGACY_HEARTBEAT "microgrid/" NODE_ID "/status/heartbeat"
+/* Only with MQTT_PUBLISH_DAQ2. Outside microgrid/#, where Telegraf expects JSON. */
+#define TOPIC_DAQ2         "daq2/" NODE_ID "/samples"
 
 #endif /* NODE_CONFIG_H */

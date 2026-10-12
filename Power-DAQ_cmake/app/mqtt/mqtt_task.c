@@ -1,32 +1,81 @@
 #include "mqtt_task.h"
+#include "daq_task.h"
 #include "main.h"
 #include "lwip/netif.h"
 #include "lwip/ip4_addr.h"
 #include "lwip/tcpip.h"
 #include "lwip/apps/mqtt.h"
+#include "lwip/apps/mqtt_opts.h"
 #include "node_config.h"
-#include "eth_ptp.h"
 #include "ptp_servo.h"
+#include "ptp_slave.h"
 #include "FreeRTOS.h"
 #include "task.h"
 #include <stdio.h>
+#include <stddef.h>
 #include <string.h>
-#include <math.h>
+
+/* Sole consumer of the DAQ ready queue (~470 packets/s). Every JSON_INTERVAL_MS it publishes one
+ * 50 Hz cycle per channel as burst JSON for the historian; every packet is released straight
+ * away so the DAQ never runs out of slots. */
+
+/* PTP (Power Profile) time is TAI; ts is published as Unix-epoch UTC, using the master's
+ * announced TAI - UTC offset, or PTP_DEFAULT_UTC_OFFSET_S until it has announced one */
+static int64_t utc_offset_ns(void)
+{
+    int16_t offset_s = PTP_DEFAULT_UTC_OFFSET_S;
+    (void)ptp_slave_utc_offset(&offset_s);
+    return (int64_t)offset_s * 1000000000LL;
+}
+
+/* One 50 Hz cycle at ~1 kHz: every Nth frame, N = round(SAMPLE_PERIOD_NS / frame period), so
+ * dt_ns is the real spacing (998424 ns at 30048 frames/s), not exactly 1 ms */
+#define JSON_INTERVAL_MS   5000U
+#define SAMPLE_PERIOD_NS   1000000ULL
+#define SAMPLES_PER_MSG    20U
+#define JSON_CHANNELS      6U        /* VA..VC, IA..IC: the first six DAQ columns */
+
+#define MQTT_CONNECT_BACKOFF_MS   1000U
+#define MQTT_CONNECT_DEADLINE_MS  10000U
+
+#ifndef MQTT_PUBLISH_DAQ2
+#define MQTT_PUBLISH_DAQ2  0
+#endif
+#if MQTT_PUBLISH_DAQ2
+_Static_assert(sizeof(daq_packet_t) + sizeof(TOPIC_DAQ2) + 16 < MQTT_OUTPUT_RINGBUF_SIZE,
+               "MQTT output ring must fit a maximum DAQ2 packet and topic");
+#endif
+
+/* Topic order matches DAQ columns 0..5 */
+static const char *const json_topics[JSON_CHANNELS] = {
+    TOPIC_VOLTAGE_A, TOPIC_VOLTAGE_B, TOPIC_VOLTAGE_C,
+    TOPIC_CURRENT_A, TOPIC_CURRENT_B, TOPIC_CURRENT_C,
+};
+
+mqtt_stats_t g_mqtt_stats;
 
 static mqtt_client_t *client;
+static bool connecting;
+static TickType_t attempt_tick;
+
+/* One cycle, collected across consecutive packets */
+typedef struct {
+    bool active;
+    uint64_t next_index;         /* DAQ frame index of the next sample to take */
+    uint32_t step_frames;
+    uint32_t count;
+    uint32_t epoch;              /* PTP epoch of ts_tai_ns */
+    uint64_t ts_tai_ns;          /* first sample, column 0 */
+    uint32_t dt_ns;
+    uint32_t offset_ns[JSON_CHANNELS];
+    bool synced;
+    float v[JSON_CHANNELS][SAMPLES_PER_MSG];
+} json_cycle_t;
+
+static json_cycle_t cycle;
+static uint32_t ptp_status_seq;   /* last servo update published */
 
 /* --- Payload building --- */
-/* PTP (Power Profile) time is TAI; ts is published as Unix-epoch UTC.
- * TAI - UTC = 37 s since 2017-01-01. Fixed until Announce's currentUtcOffset is parsed. */
-#define TAI_UTC_OFFSET_S  37U
-
-/* Simulated 3-phase waveform: one 50 Hz cycle per message, sampled at 1 kHz */
-#define GRID_FREQ_HZ        50U
-#define SAMPLE_PERIOD_NS    1000000ULL                              /* 1 kHz */
-#define CYCLE_PERIOD_NS     (1000000000ULL / GRID_FREQ_HZ)          /* 20 ms */
-#define SAMPLES_PER_MSG     (CYCLE_PERIOD_NS / SAMPLE_PERIOD_NS)    /* 20 */
-
-#define PI_F  3.14159265f
 
 /* newlib-nano printf has no %llu or %f, so numbers are printed as 32-bit integer parts */
 static int append_fixed2(char *buf, size_t buf_len, size_t pos, float value)
@@ -40,9 +89,8 @@ static int append_fixed2(char *buf, size_t buf_len, size_t pos, float value)
                     (x100 < 0) ? "-" : "", abs_x100 / 100UL, abs_x100 % 100UL);
 }
 
-/* Samples are generated from absolute PTP time, so synced nodes produce identical phase */
 static int build_waveform_payload(char *buf, size_t buf_len, uint64_t ts_ns, bool synced,
-                                  float amplitude_pk, float phase_deg)
+                                  uint32_t dt_ns, const float *values, uint32_t count)
 {
     unsigned long ts_sec = (unsigned long)(ts_ns / 1000000000ULL);
     unsigned long ts_sub = (unsigned long)(ts_ns % 1000000000ULL);
@@ -55,93 +103,228 @@ static int build_waveform_payload(char *buf, size_t buf_len, uint64_t ts_ns, boo
     }
     /* sync as 0/1, not true/false: Telegraf's JSON parser drops booleans */
     pos += (size_t)snprintf(&buf[pos], buf_len - pos, ",\"sync\":%u,\"dt_ns\":%lu,\"v\":[",
-                            synced ? 1U : 0U, (unsigned long)SAMPLE_PERIOD_NS);
-
-    float phase_rad = phase_deg * (PI_F / 180.0f);
-    for (uint32_t k = 0; k < SAMPLES_PER_MSG; k++) {
-        uint64_t t_in_cycle = (ts_ns + (k * SAMPLE_PERIOD_NS)) % CYCLE_PERIOD_NS;
-        float angle = (2.0f * PI_F * (float)t_in_cycle / (float)CYCLE_PERIOD_NS) + phase_rad;
+                            synced ? 1U : 0U, (unsigned long)dt_ns);
+    for (uint32_t k = 0; k < count; k++) {
         if (k > 0U) {
             pos += (size_t)snprintf(&buf[pos], buf_len - pos, ",");
         }
-        pos += (size_t)append_fixed2(buf, buf_len, pos, amplitude_pk * sinf(angle));
+        pos += (size_t)append_fixed2(buf, buf_len, pos, values[k]);
     }
     pos += (size_t)snprintf(&buf[pos], buf_len - pos, "]}");
 
     return (pos < buf_len) ? (int)pos : -1;   /* -1: truncated */
 }
 
-/* UTC ns from the PTP hardware clock. Before lock the clock counts from boot, so ts is
- * only meaningful when ptp_is_synced() is true. */
-static uint64_t get_timestamp_ns(void)
-{
-    uint32_t sec, ns;
-    ptp_read_time(&sec, &ns);
-    uint32_t utc_sec = (sec >= TAI_UTC_OFFSET_S) ? (sec - TAI_UTC_OFFSET_S) : 0U;
-    return ((uint64_t)utc_sec * 1000000000ULL) + ns;
-}
-
-static bool ptp_is_synced(void)
-{
-    return g_ptp_servo.state == PTP_SERVO_LOCKED;
-}
-
-/* One MQTT topic per measured channel. Simulated until the ADC task exists:
- * 230 V rms / 12 A rms, ABC sequence, current lagging voltage by 30 deg (PF 0.87). */
-typedef struct {
-    const char *topic;
-    float amplitude_pk;
-    float phase_deg;
-} mqtt_channel_t;
-
-#define V_PK  325.27f   /* 230 V rms * sqrt(2) */
-#define I_PK  16.97f    /* 12 A rms * sqrt(2) */
-
-static const mqtt_channel_t channels[] = {
-    { TOPIC_VOLTAGE_A, V_PK,    0.0f },
-    { TOPIC_VOLTAGE_B, V_PK, -120.0f },
-    { TOPIC_VOLTAGE_C, V_PK,  120.0f },
-    { TOPIC_CURRENT_A, I_PK,  -30.0f },
-    { TOPIC_CURRENT_B, I_PK, -150.0f },
-    { TOPIC_CURRENT_C, I_PK,   90.0f },
-};
-
-/* --- MQTT callbacks --- */
-static void mqtt_incoming_publish_cb(void *arg, const char *topic, u32_t tot_len)
-{
-    printf("Incoming publish on '%s', len %u\n", topic, (unsigned)tot_len);
-}
-
-static void mqtt_incoming_data_cb(void *arg, const u8_t *data, u16_t len, u8_t flags)
-{
-    printf("Payload: %.*s\n", len, data);
-}
-
-static void mqtt_sub_request_cb(void *arg, err_t result)
-{
-    printf("Subscribe result: %d\n", result);
-}
-
-static void mqtt_connection_cb(mqtt_client_t *client, void *arg, mqtt_connection_status_t status)
-{
-    if (status == MQTT_CONNECT_ACCEPTED) {
-        printf("MQTT connected\n");
-        mqtt_set_inpub_callback(client, mqtt_incoming_publish_cb, mqtt_incoming_data_cb, NULL);
-
-        LOCK_TCPIP_CORE();
-        static const char online_msg[] = "{\"status\":\"online\"}";
-        mqtt_publish(client, TOPIC_HEARTBEAT, online_msg, (u16_t)strlen(online_msg),
-                     1 /* QoS 1 per doc */, 1 /* retain */, NULL, NULL);
-        UNLOCK_TCPIP_CORE();
-    } else {
-        printf("MQTT connect failed: %d\n", status);
-    }
-}
+/* --- MQTT callbacks (run in the TCPIP thread: don't take LOCK_TCPIP_CORE) --- */
 
 static void mqtt_pub_request_cb(void *arg, err_t result)
 {
-    printf("Publish result: %d\n", result);
+    (void)arg;
+    if (result != ERR_OK) {
+        g_mqtt_stats.failures++;
+    }
 }
+
+static void mqtt_connection_cb(mqtt_client_t *c, void *arg, mqtt_connection_status_t status)
+{
+    (void)arg;
+    connecting = false;
+    if (status == MQTT_CONNECT_ACCEPTED) {
+        g_mqtt_stats.connections++;
+        printf("MQTT connected\n");
+        /* Delete the retained status earlier firmware left on the old heartbeat topic (empty
+         * retained publish). Remove once no broker holds one. */
+        if (mqtt_publish(c, TOPIC_LEGACY_HEARTBEAT, "", 0, 1, 1 /* retain */, mqtt_pub_request_cb, NULL) != ERR_OK) {
+            g_mqtt_stats.failures++;
+        }
+    } else {
+        g_mqtt_stats.connect_failures++;
+        printf("MQTT connection lost/refused: %d\n", status);
+    }
+}
+
+/* Appends a signed 64-bit integer. newlib-nano printf has no %lld, and offsets before the first
+ * clock step can be ~1e18 ns. */
+static int append_i64(char *buf, size_t buf_len, size_t pos, int64_t value)
+{
+    char digits[21];
+    size_t n = 0;
+    uint64_t u = (value < 0) ? (uint64_t)0 - (uint64_t)value : (uint64_t)value;
+    do {
+        digits[n++] = (char)('0' + (u % 10u));
+        u /= 10u;
+    } while (u != 0u);
+    if (value < 0) {
+        digits[n++] = '-';
+    }
+    if ((pos + n) >= buf_len) {
+        return (int)n;   /* caller detects truncation from pos */
+    }
+    for (size_t i = 0; i < n; i++) {
+        buf[pos + i] = digits[n - 1u - i];
+    }
+    buf[pos + n] = '\0';
+    return (int)n;
+}
+
+/* Publishes the servo's latest update once, as JSON on TOPIC_PTP_STATUS */
+static void ptp_status_publish(void)
+{
+    ptp_servo_status_t s;
+    if (!ptp_servo_status(&s) || (s.seq == ptp_status_seq)) {
+        return;
+    }
+    ptp_status_seq = s.seq;
+
+    /* Same timescale handling as the waveform bursts; before lock the master time can be small */
+    int16_t utc_offset_s = PTP_DEFAULT_UTC_OFFSET_S;
+    bool announced = ptp_slave_utc_offset(&utc_offset_s);
+    int64_t offset_ns = (int64_t)utc_offset_s * 1000000000LL;
+    int64_t ts = (s.master_time_ns >= offset_ns) ? (s.master_time_ns - offset_ns) : 0;
+    /* Worst case is ~200 bytes; each step checks for room so a short buffer drops, not overflows */
+    static char payload[256];
+    const size_t cap = sizeof(payload);
+    size_t pos = 0;
+    const char *keys[3] = {"{\"ts\":", ",\"offset_ns\":", ",\"path_delay_ns\":"};
+    const int64_t vals[3] = {ts, s.offset_ns, s.path_delay_ns};
+    for (unsigned i = 0; (i < 3u) && (pos < cap); i++) {
+        pos += (size_t)snprintf(&payload[pos], cap - pos, "%s", keys[i]);
+        if (pos < cap) {
+            pos += (size_t)append_i64(payload, cap, pos, vals[i]);
+        }
+    }
+    /* locked/stepped as 0/1: Telegraf's JSON parser drops booleans */
+    if (pos < cap) {
+        pos += (size_t)snprintf(&payload[pos], cap - pos,
+                                ",\"freq_ppb\":%ld,\"state\":%u,\"locked\":%u,\"stepped\":%u"
+                                ",\"utc_offset_s\":%d,\"utc_announced\":%u}",
+                                (long)s.freq_ppb, (unsigned)s.state, s.locked ? 1U : 0U,
+                                s.stepped ? 1U : 0U, (int)utc_offset_s, announced ? 1U : 0U);
+    }
+    if (pos >= sizeof(payload)) {
+        g_mqtt_stats.json_dropped++;
+        return;
+    }
+    LOCK_TCPIP_CORE();
+    err_t err = mqtt_client_is_connected(client)
+              ? mqtt_publish(client, TOPIC_PTP_STATUS, payload, (u16_t)pos, 0, 0, mqtt_pub_request_cb, NULL)
+              : ERR_CONN;
+    UNLOCK_TCPIP_CORE();
+    if (err == ERR_OK) {
+        g_mqtt_stats.ptp_published++;
+    } else {
+        g_mqtt_stats.json_dropped++;
+    }
+}
+
+/* --- Connection management --- */
+
+/* Connects (at most once a second, 10 s deadline), reconnects after broker loss, and drops the
+ * session if the link goes down. Returns whether the client is connected now. */
+static bool mqtt_service_connection(const struct mqtt_connect_client_info_t *ci, const ip_addr_t *broker)
+{
+    TickType_t now = xTaskGetTickCount();
+
+    LOCK_TCPIP_CORE();
+    if (client == NULL) {
+        client = mqtt_client_new();
+    }
+    bool connected = (client != NULL) && mqtt_client_is_connected(client);
+    bool link_up = netif_is_link_up(&gnetif);
+    if ((client != NULL) && !link_up && (connecting || connected)) {
+        mqtt_disconnect(client);
+        connecting = false;
+        connected = false;
+    }
+    if ((client != NULL) && connecting && ((now - attempt_tick) >= pdMS_TO_TICKS(MQTT_CONNECT_DEADLINE_MS))) {
+        mqtt_disconnect(client);
+        connecting = false;
+        g_mqtt_stats.connect_failures++;
+    }
+    if ((client != NULL) && !connected && link_up && !connecting
+        && ((now - attempt_tick) >= pdMS_TO_TICKS(MQTT_CONNECT_BACKOFF_MS))) {
+        attempt_tick = now;
+        connecting = (mqtt_client_connect(client, broker, BROKER_PORT, mqtt_connection_cb, NULL, ci) == ERR_OK);
+        if (!connecting) {
+            g_mqtt_stats.connect_failures++;
+        }
+    }
+    UNLOCK_TCPIP_CORE();
+
+    return connected;
+}
+
+/* --- JSON cycle collection --- */
+
+static void json_publish_cycle(void)
+{
+    /* PTP time before lock counts from boot (< 37 s), so clamp rather than wrap */
+    uint64_t offset_ns = (uint64_t)utc_offset_ns();
+    uint64_t ts_utc = (cycle.ts_tai_ns >= offset_ns) ? (cycle.ts_tai_ns - offset_ns) : 0U;
+
+    for (uint32_t c = 0; c < JSON_CHANNELS; c++) {
+        static char payload[320];
+        /* Currents are sampled one ADC slot after voltages */
+        int len = build_waveform_payload(payload, sizeof(payload), ts_utc + cycle.offset_ns[c],
+                                         cycle.synced, cycle.dt_ns, cycle.v[c], SAMPLES_PER_MSG);
+        if (len < 0) {
+            g_mqtt_stats.json_dropped++;
+            continue;
+        }
+        LOCK_TCPIP_CORE();
+        err_t err = mqtt_client_is_connected(client)
+                  ? mqtt_publish(client, json_topics[c], payload, (u16_t)len, 0, 0, mqtt_pub_request_cb, NULL)
+                  : ERR_CONN;
+        UNLOCK_TCPIP_CORE();
+        if (err == ERR_OK) {
+            g_mqtt_stats.json_published++;
+        } else {
+            g_mqtt_stats.json_dropped++;
+        }
+    }
+}
+
+/* A cycle starts on a packet with a valid timestamp and restarts on a frame gap or PTP step */
+static void json_collect(const daq_packet_t *p)
+{
+    uint64_t first = p->first_output_index;
+    uint64_t end = first + p->frames;
+
+    if (cycle.active && ((first > cycle.next_index) || (p->ptp_epoch != cycle.epoch))) {
+        cycle.active = false;
+    }
+    if (!cycle.active) {
+        if (((p->flags & DAQ_FLAG_TIME_VALID) == 0U) || (p->channels < JSON_CHANNELS)) {
+            return;
+        }
+        uint32_t frame_ns = (uint32_t)(p->period_q32_ns >> 32);
+        cycle.step_frames = (uint32_t)((SAMPLE_PERIOD_NS + (frame_ns / 2U)) / frame_ns);
+        if (cycle.step_frames == 0U) {
+            cycle.step_frames = 1U;
+        }
+        cycle.dt_ns = (uint32_t)(((uint64_t)cycle.step_frames * p->period_q32_ns) >> 32);
+        cycle.next_index = first;
+        cycle.count = 0;
+        cycle.epoch = p->ptp_epoch;
+        cycle.ts_tai_ns = p->first_time_ns;
+        cycle.synced = (p->flags & DAQ_FLAG_PTP_LOCKED) != 0U;
+        for (uint32_t c = 0; c < JSON_CHANNELS; c++) {
+            cycle.offset_ns[c] = p->offset_ns[c];
+        }
+        cycle.active = true;
+    }
+
+    while ((cycle.next_index < end) && (cycle.count < SAMPLES_PER_MSG)) {
+        const float *row = &p->values[(cycle.next_index - first) * p->channels];
+        for (uint32_t c = 0; c < JSON_CHANNELS; c++) {
+            cycle.v[c][cycle.count] = row[c];
+        }
+        cycle.count++;
+        cycle.next_index += cycle.step_frames;
+    }
+}
+
+/* --- Task --- */
 
 /**
   * @brief Function implementing the MQTTTask thread.
@@ -153,63 +336,61 @@ void mqtt_task_run(void *pvParameters)
     (void) pvParameters;
     printf("MQTTTask started\n");
 
-    /* Wait for Ethernet link before attempting to connect */
-    while (!netif_is_link_up(&gnetif)) {
-        vTaskDelay(pdMS_TO_TICKS(100));
-    }
-    printf("Link up, connecting MQTT...\n");
-    vTaskDelay(pdMS_TO_TICKS(200));
-
-    client = mqtt_client_new();
-
     /* MQTT connection info */
     struct mqtt_connect_client_info_t ci;
     memset(&ci, 0, sizeof(ci));
     ci.client_id   = MQTT_CLIENT_ID;
     ci.keep_alive  = 60;
 
-    /* Last Will and Testament, published if node disconnects ungracefully */
-    ci.will_topic  = TOPIC_HEARTBEAT;
-    ci.will_msg    = "{\"status\":\"offline\"}";
-    ci.will_qos    = 1;
-    ci.will_retain = 1;
-
     ip_addr_t broker_ip;
     IP4_ADDR(&broker_ip, BROKER_IP_ADDR0, BROKER_IP_ADDR1, BROKER_IP_ADDR2, BROKER_IP_ADDR3);
 
-    /* lwIP calls must be locked when made outside the tcpip thread */
-    LOCK_TCPIP_CORE();
-    mqtt_client_connect(client, &broker_ip, BROKER_PORT, mqtt_connection_cb, NULL, &ci);
-    UNLOCK_TCPIP_CORE();
+    attempt_tick = xTaskGetTickCount() - pdMS_TO_TICKS(MQTT_CONNECT_BACKOFF_MS);
+    TickType_t last_json = xTaskGetTickCount();
+    bool want_cycle = false;
 
     for (;;) {
-        vTaskDelay(pdMS_TO_TICKS(5000));
+        bool connected = mqtt_service_connection(&ci, &broker_ip);
+        if (connected) {
+            ptp_status_publish();
+        }
 
-        /* All channels share one timestamp: they represent the same sampling instant */
-        uint64_t ts_ns = get_timestamp_ns();
-        bool synced = ptp_is_synced();
+        if (connected && !want_cycle && ((xTaskGetTickCount() - last_json) >= pdMS_TO_TICKS(JSON_INTERVAL_MS))) {
+            want_cycle = true;
+            cycle.active = false;
+        }
 
-        if (!mqtt_client_is_connected(client)) {
+        daq_packet_t *p;
+        if (xQueueReceive(g_daq_ready_queue, &p, pdMS_TO_TICKS(20)) != pdPASS) {
             continue;
         }
 
-        for (size_t i = 0; i < sizeof(channels) / sizeof(channels[0]); i++) {
-            static char payload[320];
-            int len = build_waveform_payload(payload, sizeof(payload), ts_ns, synced,
-                                             channels[i].amplitude_pk, channels[i].phase_deg);
-            if (len < 0) {
-                printf("Payload for %s truncated - skipping\n", channels[i].topic);
-                continue;
-            }
-            printf("Publishing %s %s\n", channels[i].topic, payload);
-
-            LOCK_TCPIP_CORE();
-            err_t err = mqtt_publish(client, channels[i].topic, payload, (u16_t)len,
-                                     0, 0, mqtt_pub_request_cb, NULL);
-            UNLOCK_TCPIP_CORE();
-            if (err != ERR_OK) {
-                printf("Publish to %s failed to queue: %d\n", channels[i].topic, err);
+        if (want_cycle) {
+            json_collect(p);
+            if (cycle.active && (cycle.count == SAMPLES_PER_MSG)) {
+                json_publish_cycle();
+                want_cycle = false;
+                last_json = xTaskGetTickCount();
             }
         }
+
+#if MQTT_PUBLISH_DAQ2
+        if (connected) {
+            LOCK_TCPIP_CORE();
+            err_t err = mqtt_client_is_connected(client)
+                      ? mqtt_publish(client, TOPIC_DAQ2, p,
+                                     (u16_t)(offsetof(daq_packet_t, values) + (p->frames * p->channels * sizeof(float))),
+                                     0, 0, mqtt_pub_request_cb, NULL)
+                      : ERR_CONN;
+            UNLOCK_TCPIP_CORE();
+            if (err == ERR_OK) {
+                g_mqtt_stats.daq2_published++;
+            } else {
+                g_mqtt_stats.daq2_dropped++;   /* no retry: sampling never waits on the network */
+            }
+        }
+#endif
+
+        daq_packet_release(p);
     }
 }

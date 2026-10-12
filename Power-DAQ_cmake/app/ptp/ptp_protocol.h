@@ -3,6 +3,14 @@
 
 #include <stdint.h>
 #include <stddef.h>
+#include <stdio.h>
+
+/* Per-message PTP logging. Off by default: ~10 lines/s ties up the UART and the printing tasks.
+ * Build with -DPTP_VERBOSE=1 to enable. */
+#ifndef PTP_VERBOSE
+#define PTP_VERBOSE 0
+#endif
+#define PTP_TRACE(...)  do { if (PTP_VERBOSE) { printf(__VA_ARGS__); } } while (0)
 
 /* PTP message types (messageType field, low nibble of byte 0) */
 #define PTP_MSGTYPE_SYNC                    0x0U
@@ -12,9 +20,13 @@
 #define PTP_MSGTYPE_FOLLOW_UP               0x8U
 #define PTP_MSGTYPE_DELAY_RESP              0x9U
 #define PTP_MSGTYPE_PDELAY_RESP_FOLLOW_UP   0xAU
+#define PTP_MSGTYPE_ANNOUNCE                0xBU
 
 /* twoStepFlag is bit 1 of the first flagField octet; flags is read big-endian, so that octet is the high byte */
 #define PTP_FLAG_TWO_STEP       0x0200U
+/* Second flagField octet, set in Announce: currentUtcOffsetValid and ptpTimescale (TAI, not ARB) */
+#define PTP_FLAG_UTC_OFFSET_VALID  0x0004U
+#define PTP_FLAG_PTP_TIMESCALE     0x0008U
 
 #define PTP_ETHERTYPE_HIGH      0x88U
 #define PTP_ETHERTYPE_LOW       0xF7U

@@ -26,6 +26,25 @@
 /* Example:
 #define MEM_SIZE 32768
 */
+
+/* Task priorities, set across this file, mx_lwip.h, mx_freertos_app.c and FreeRTOSConfig.h:
+ *   DAQ 26 > ETH data worker 18 > TCPIP 17 > timer service 10 > MQTT 8 > link monitor 5.
+ * Sampling preempts networking; PTP timestamps are taken in hardware, so latency doesn't matter. */
+#undef TCPIP_THREAD_PRIO
+#define TCPIP_THREAD_PRIO 17
+
+/* The MQTT ring fits one maximum DAQ2 packet (~4.2 KB) plus framing. When these fill, publishes
+ * fail and data is dropped rather than blocking sampling. */
+#define MQTT_OUTPUT_RINGBUF_SIZE 8192
+#define MQTT_REQ_MAX_IN_FLIGHT   16
+#undef MEM_SIZE
+#define MEM_SIZE                 32768             /* TCP_SND_BUF comes out of this */
+#undef TCP_SND_BUF
+#define TCP_SND_BUF              (12 * TCP_MSS)
+#undef TCP_SND_QUEUELEN
+#define TCP_SND_QUEUELEN         48
+#undef MEMP_NUM_TCP_SEG
+#define MEMP_NUM_TCP_SEG         64                /* >= TCP_SND_QUEUELEN */
 //Enable statistics collection in LwIP for debugging and performance analysis
 #define LWIP_STATS       1
 #define LWIP_STATS_DISPLAY 1
