@@ -39,7 +39,7 @@ static int64_t utc_offset_ns(void)
 #define MQTT_CONNECT_DEADLINE_MS  10000U
 
 #ifndef MQTT_PUBLISH_DAQ2
-#define MQTT_PUBLISH_DAQ2  0
+#define MQTT_PUBLISH_DAQ2  1
 #endif
 #if MQTT_PUBLISH_DAQ2
 _Static_assert(sizeof(daq_packet_t) + sizeof(TOPIC_DAQ2) + 16 < MQTT_OUTPUT_RINGBUF_SIZE,

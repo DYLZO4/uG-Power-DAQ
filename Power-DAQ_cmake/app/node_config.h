@@ -42,7 +42,7 @@
 #define TOPIC_PTP_STATUS   "microgrid/" NODE_ID "/ptp_status/servo"
 /* No longer published; only cleared on connect (see mqtt_connection_cb) */
 #define TOPIC_LEGACY_HEARTBEAT "microgrid/" NODE_ID "/status/heartbeat"
-/* Only with MQTT_PUBLISH_DAQ2. Outside microgrid/#, where Telegraf expects JSON. */
+/* Not published with MQTT_PUBLISH_DAQ2=OFF. Outside microgrid/#, where Telegraf expects JSON. */
 #define TOPIC_DAQ2         "daq2/" NODE_ID "/samples"
 
 #endif /* NODE_CONFIG_H */
