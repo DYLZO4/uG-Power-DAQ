@@ -21,6 +21,10 @@
 #include <stdio.h>
 #include <math.h>
 #define RING_BLOCKS 4U
+/* A block completes every ~2.1 ms while capturing. The DMA interrupt checks for every fault it can
+ * see, but if the interrupts stop altogether (lost IRQ, hung DMA, stopped trigger), nothing would;
+ * so the task restarts capture after this long without a block. ~47 blocks: never legitimate. */
+#define DAQ_STALL_MS 100U
 #define DMA_ERRORS (DMA_CSR_DTEF | DMA_CSR_ULEF | DMA_CSR_USEF)
 /* LPDMA linked-list node, fields in hardware fetch order, padded to 32 bytes. The 512-byte
  * alignment keeps all nodes inside one 64 KiB CLBAR window. */
@@ -46,6 +50,7 @@ static float previous_neutral;
 static uint64_t previous_neutral_index;
 static bool previous_neutral_valid;
 static uint64_t packet_sequence;
+static TickType_t last_block_tick;   /* when the task last processed a block, or capture started */
 static uint64_t block_sequence_base;
 static uint32_t last_block_sequence;
 /* Shield rev 1 CN7 pins: {port, pin, ADC channel, zero code, units per volt} in daq_signal_t order.
@@ -302,6 +307,7 @@ static bool start_capture(const daq_config_t *c)
   __set_PRIMASK(irq_mask);
   start_uncertainty_ns = (uint32_t)(((uint64_t)(after - before + 4U) * 1000000000U) / DAQ_TIMER_HZ);
   ptp_capture_restarted();
+  last_block_tick = xTaskGetTickCount();
   g_daq_stats.running = 1; return true;
 }
 /* Stop, then start with config. On failure capture stays stopped with fault 4 (start failed)
@@ -436,7 +442,14 @@ void daq_task_run(void *arg)
       continue;
     }
     uint32_t seq;
-    while (xQueueReceive(raw_queue, &seq, 0) == pdPASS) { process_block(seq); consumed = seq + 1U; }
+    while (xQueueReceive(raw_queue, &seq, 0) == pdPASS) {
+      process_block(seq); consumed = seq + 1U; last_block_tick = xTaskGetTickCount();
+    }
+    if (g_daq_stats.running && !fault_pending &&
+        (xTaskGetTickCount() - last_block_tick) > pdMS_TO_TICKS(DAQ_STALL_MS)) {
+      /* Stop the triggers and hand over to the fault path above, as the DMA interrupt does */
+      TIM1->CR1 &= ~TIM_CR1_CEN; ++g_daq_stats.stalls; g_daq_stats.fault = 5; fault_pending = 1;
+    }
   }
 }
 /* Once a second: capture state and counters. PTP offsets already print per Sync. */
@@ -446,13 +459,14 @@ void daq_debug_task_run(void *arg)
   for (;;) {
     vTaskDelay(pdMS_TO_TICKS(1000));
     if (processor) g_daq_stats.task_stack_free_words = uxTaskGetStackHighWaterMark(processor);
-    printf("DAQ run=%lu mode=%u cols=%u accum=%u blocks=%lu ov=%lu dma=%lu drop=%lu tsbad=%lu cycles=%lu fault=%lu restarts=%lu lock=%u\r\n",
+    printf("DAQ run=%lu mode=%u cols=%u accum=%u blocks=%lu ov=%lu dma=%lu drop=%lu tsbad=%lu cycles=%lu fault=%lu restarts=%lu stalls=%lu lock=%u\r\n",
       (unsigned long)g_daq_stats.running, (unsigned)active.neutral_mode, output_channels,
       (unsigned)active.decimation, (unsigned long)g_daq_stats.blocks,
       (unsigned long)g_daq_stats.overruns, (unsigned long)g_daq_stats.dma_errors,
       (unsigned long)g_daq_stats.queue_drops, (unsigned long)g_daq_stats.timestamp_invalid,
       (unsigned long)g_daq_stats.max_processing_cycles, (unsigned long)g_daq_stats.fault,
-      (unsigned long)g_daq_stats.restarts, (unsigned)ptp_servo_is_locked());
+      (unsigned long)g_daq_stats.restarts, (unsigned long)g_daq_stats.stalls,
+      (unsigned)ptp_servo_is_locked());
     printf("MQTT conn=%lu connfail=%lu json=%lu json_drop=%lu ptp=%lu daq2=%lu daq2_drop=%lu cbfail=%lu\r\n",
       (unsigned long)g_mqtt_stats.connections, (unsigned long)g_mqtt_stats.connect_failures,
       (unsigned long)g_mqtt_stats.json_published, (unsigned long)g_mqtt_stats.json_dropped,

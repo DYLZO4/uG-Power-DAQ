@@ -440,6 +440,12 @@ Measured in the lab, through a peer-to-peer transparent-clock switch with a hard
 - **Fault recovery.** On a DMA error or overrun, the triggers stop immediately in the interrupt.
   The DAQ task then stops the ADCs and DMA (with bounded waits), waits 10 ms, and restarts
   capture.
+- **Stall detection.** The interrupt's checks only run when a block completes, so they can't see
+  the interrupts stopping altogether (a lost IRQ, a hung DMA channel, a stopped trigger). The DAQ
+  task therefore also checks, every time it wakes (at least every 20 ms), that a block has arrived
+  within the last 100 ms (`DAQ_STALL_MS`, ~47 blocks) while capture is running. If not, it counts
+  a stall, sets fault 5, and takes the same restart path. In a test with an induced stall,
+  capture recovered on its own with a 151 ms gap in the stored data.
 - **Reconfiguration at run time.** `daq_request_config()` validates a new configuration (pins,
   channels, accumulation, frames per packet, gains, aperture) and applies it with a controlled
   restart. Each restart increments `config_epoch`.
@@ -583,7 +589,7 @@ Besides the PTP lines described under [Verifying a node](#verifying-a-node), `DA
 three lines every second:
 
 ```
-DAQ run=1 mode=0 cols=6 accum=22 blocks=... ov=0 dma=0 drop=0 tsbad=... cycles=... fault=0 restarts=0 lock=1
+DAQ run=1 mode=0 cols=6 accum=22 blocks=... ov=0 dma=0 drop=0 tsbad=... cycles=... fault=0 restarts=0 stalls=0 lock=1
 MQTT conn=1 connfail=0 json=... json_drop=0 ptp=... daq2=... daq2_drop=0 cbfail=0
 SYS ETH full=0 txerr=0 rxdrop=0 lin=... readymax=... heapmin=... daqstack=... ptp_timeouts=0
 ```
@@ -593,7 +599,8 @@ SYS ETH full=0 txerr=0 rxdrop=0 lin=... readymax=... heapmin=... daqstack=... pt
 | `ov`, `dma`, `drop` | ADC/DMA overruns, DMA errors, and blocks dropped for lack of a packet slot. All should stay at 0. |
 | `tsbad` | Packets not time-valid. About 1 per second is normal. |
 | `cycles` | Worst-case block processing time, in CPU cycles. |
-| `fault` | Last fault: 1 DMA, 2 overrun, 3 raw queue full, 4 start failed, 7 stop unconfirmed. |
+| `fault` | Last fault: 1 DMA, 2 overrun, 3 raw queue full, 4 start failed, 5 stall, 7 stop unconfirmed. |
+| `restarts`, `stalls` | Capture restarts after a fault, and how many of them were stalls (see [Processing and recovery](#processing-and-recovery)). All should stay at 0. |
 | `json_drop`, `daq2_drop`, `cbfail` | Publishes that couldn't be queued, or that failed later. |
 | `full`, `txerr`, `rxdrop`, `lin` | Ethernet queue-full events, TX errors, RX drops, and TX chains sent as a contiguous copy. |
 | `readymax`, `heapmin`, `daqstack` | Ready-queue high-water mark, minimum free heap, and DAQ task free stack (words). |

@@ -85,11 +85,12 @@ typedef struct {
   volatile uint32_t max_processing_cycles; /* DWT cycles, including preemption */
   volatile uint32_t ready_high_water;
   volatile uint32_t restarts;           /* recoveries after acquisition faults */
+  volatile uint32_t stalls;             /* capture running but no block for DAQ_STALL_MS: restarted */
   volatile uint32_t config_errors;
   volatile uint32_t alignment_warmup_frames; /* frames skipped for missing neutral history */
   volatile uint32_t stop_timeouts;      /* ADC/DMA didn't confirm stop: capture stays off until the next config request */
   volatile uint32_t running;
-  volatile uint32_t fault;              /* last fault: 1 DMA, 2 overrun, 3 raw queue full, 4 start failed, 7 stop unconfirmed */
+  volatile uint32_t fault;              /* last fault: 1 DMA, 2 overrun, 3 raw queue full, 4 start failed, 5 stall, 7 stop unconfirmed */
   volatile uint32_t task_stack_free_words;
 } daq_stats_t;
 extern daq_config_t g_daq_config; /* don't edit during capture; use daq_request_config() */
