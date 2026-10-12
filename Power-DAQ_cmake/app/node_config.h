@@ -3,14 +3,18 @@
 
 #include "lwip/ip4_addr.h"
 
-/* ---- Per-node identity ---- */
+/* ---- Per-node identity: set by CMake (NODE_ID, NODE_IP_LAST); these are the defaults ---- */
+#ifndef NODE_ID
 #define NODE_ID           "node_01"
+#endif
 
 /* ---- Per-node static network config ---- */
 #define NODE_IP_ADDR0      192
 #define NODE_IP_ADDR1      168
 #define NODE_IP_ADDR2      99
+#ifndef NODE_IP_ADDR3
 #define NODE_IP_ADDR3      50
+#endif
 
 #define NODE_NETMASK_ADDR0 255
 #define NODE_NETMASK_ADDR1 255
@@ -40,6 +44,8 @@
 #define TOPIC_CURRENT_C    "microgrid/" NODE_ID "/current/phase_c"
 /* One message per Sync: offset, path delay, frequency correction and lock state */
 #define TOPIC_PTP_STATUS   "microgrid/" NODE_ID "/ptp_status/servo"
+/* Retained, once per connection: the firmware version this node runs */
+#define TOPIC_FIRMWARE     "microgrid/" NODE_ID "/status/firmware"
 /* No longer published; only cleared on connect (see mqtt_connection_cb) */
 #define TOPIC_LEGACY_HEARTBEAT "microgrid/" NODE_ID "/status/heartbeat"
 /* Not published with MQTT_PUBLISH_DAQ2=OFF. Outside microgrid/#, where Telegraf expects JSON. */

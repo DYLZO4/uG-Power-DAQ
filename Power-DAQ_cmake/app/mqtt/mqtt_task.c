@@ -9,6 +9,8 @@
 #include "node_config.h"
 #include "ptp_servo.h"
 #include "ptp_slave.h"
+#include "eth_ptp.h"
+#include "fw_version.h"
 #include "FreeRTOS.h"
 #include "task.h"
 #include <stdio.h>
@@ -74,6 +76,7 @@ typedef struct {
 
 static json_cycle_t cycle;
 static uint32_t ptp_status_seq;   /* last servo update published */
+static uint32_t firmware_connection;   /* g_mqtt_stats.connections when the version was last published */
 
 /* --- Payload building --- */
 
@@ -217,6 +220,41 @@ static void ptp_status_publish(void)
     }
 }
 
+/* Publishes the firmware version once per connection, retained, so any subscriber can see what
+ * each node runs. Waits for the servo's first clock step so ts is real time; Telegraf stores it
+ * as a string field (json_string_fields in the historian's telegraf.conf). */
+static void firmware_publish(void)
+{
+    uint32_t connection = g_mqtt_stats.connections;
+    ptp_servo_status_t s;
+    if ((connection == firmware_connection) || !ptp_servo_status(&s) || (s.state != PTP_SERVO_LOCKED)) {
+        return;
+    }
+    uint32_t sec, ns;
+    ptp_read_time(&sec, &ns);
+    int64_t ts = ((int64_t)sec * 1000000000LL) + (int64_t)ns - utc_offset_ns();
+    static char payload[96];
+    const size_t cap = sizeof(payload);
+    size_t pos = (size_t)snprintf(payload, cap, "{\"ts\":");
+    if (pos < cap) {
+        pos += (size_t)append_i64(payload, cap, pos, ts);
+    }
+    if (pos < cap) {
+        pos += (size_t)snprintf(&payload[pos], cap - pos, ",\"firmware\":\"%s\"}", FW_VERSION);
+    }
+    if (pos >= cap) {
+        return;
+    }
+    LOCK_TCPIP_CORE();
+    err_t err = mqtt_client_is_connected(client)
+              ? mqtt_publish(client, TOPIC_FIRMWARE, payload, (u16_t)pos, 1, 1 /* retain */, mqtt_pub_request_cb, NULL)
+              : ERR_CONN;
+    UNLOCK_TCPIP_CORE();
+    if (err == ERR_OK) {
+        firmware_connection = connection;
+    }
+}
+
 /* --- Connection management --- */
 
 /* Connects (at most once a second, 10 s deadline), reconnects after broker loss, and drops the
@@ -353,6 +391,7 @@ void mqtt_task_run(void *pvParameters)
         bool connected = mqtt_service_connection(&ci, &broker_ip);
         if (connected) {
             ptp_status_publish();
+            firmware_publish();
         }
 
         if (connected && !want_cycle && ((xTaskGetTickCount() - last_json) >= pdMS_TO_TICKS(JSON_INTERVAL_MS))) {

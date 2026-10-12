@@ -24,6 +24,7 @@
 #include "node_config.h"
 #include "eth_ptp.h"
 #include "ptp_servo.h"
+#include "fw_version.h"
 
 /* Private typedef -----------------------------------------------------------*/
 /* Private define ------------------------------------------------------------*/
@@ -60,6 +61,8 @@ int main(void)
     // Clear debug terminal screen and print a boot message
     printf("\033[2J\033[H"); 
     printf("\r\n\r\n===== BOOT =====\r\n\r\n");
+    printf("Firmware %s, %s at %u.%u.%u.%u\r\n", FW_VERSION, NODE_ID,
+           NODE_IP_ADDR0, NODE_IP_ADDR1, NODE_IP_ADDR2, NODE_IP_ADDR3);
 
     hal_eth_handle_t *heth1 = mx_eth1_init(); // Initialize the ETH1 peripheral and get its handle
     if (heth1 == NULL) {

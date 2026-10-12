@@ -117,19 +117,25 @@ otherwise (see `DAQ_TIMER_HZ`).
 git clone git@github.com:DYLZO4/uG-Power-DAQ.git
 cd uG-Power-DAQ/Power-DAQ_cmake
 
-# 1. Give the node its identity: NODE_ID and NODE_IP_ADDR3 in app/node_config.h
-#    (see Configuration). Every node needs a unique NODE_ID and IP address.
+# 1. Configure one build directory per node, giving each a unique name and IP address
+#    (the full-rate DAQ2 stream is on by default)
+cmake --preset debug_GCC_NUCLEO-C5A3ZG -B build/node_01 -DNODE_ID=node_01 -DNODE_IP_LAST=50
+cmake --preset debug_GCC_NUCLEO-C5A3ZG -B build/node_02 -DNODE_ID=node_02 -DNODE_IP_LAST=51
 
-# 2. Configure and build (the full-rate DAQ2 stream is on by default)
-cmake --preset debug_GCC_NUCLEO-C5A3ZG
-cmake --build build/debug_GCC_NUCLEO-C5A3ZG
+# 2. Build
+cmake --build build/node_01
 
 # 3. Flash over the ST-LINK and reset
-STM32_Programmer_CLI -c port=SWD mode=UR -w build/debug_GCC_NUCLEO-C5A3ZG/Power-DAQ.elf -v -rst
+STM32_Programmer_CLI -c port=SWD mode=UR -w build/node_01/Power-DAQ.elf -v -rst
 
 # 4. Watch the console (115200 8N1)
 picocom -b 115200 /dev/serial/by-id/*STLINK*
 ```
+
+Every node is built from the same source; the identity comes only from the CMake options. The
+build embeds the firmware version from `git describe` (for example `8338d6b`, or `8338d6b-dirty`
+with uncommitted changes). Flash from a clean checkout when the version needs to be traceable, such
+as for a test record.
 
 To build without the full-rate stream (JSON snapshots and PTP status only), add
 `-DMQTT_PUBLISH_DAQ2=OFF` to the configure step. A build directory remembers the option, so pass
@@ -141,12 +147,20 @@ server side.
 
 ## Configuration
 
-### Per-node settings: `Power-DAQ_cmake/app/node_config.h`
+### Per-node settings
+
+Set the identity with CMake options, one build directory per node (see [Quick start](#quick-start)):
+
+| CMake option | Default | Meaning |
+|--------------|---------|---------|
+| `NODE_ID` | `node_01` | Used in every MQTT topic and in the client ID. It must be unique, and may contain only letters, digits, `_` and `-`. It's fixed at build time on purpose, so a replaced board can keep its historical identity. |
+| `NODE_IP_LAST` | `50` | Last octet of the node's static IP address (2–254). There is no DHCP. |
+
+The rest of the network settings are shared by every node, in `Power-DAQ_cmake/app/node_config.h`:
 
 | Setting | Default | Meaning |
 |---------|---------|---------|
-| `NODE_ID` | `"node_01"` | Used in every MQTT topic and in the client ID. It must be unique. It's fixed at build time on purpose, so a replaced board can keep its historical identity. |
-| `NODE_IP_ADDR0..3` | `192.168.99.50` | Static IP address. There is no DHCP. |
+| `NODE_IP_ADDR0..2` | `192.168.99` | Node subnet. |
 | `NODE_NETMASK_ADDR*`, `NODE_GW_ADDR*` | `255.255.255.0`, `192.168.99.1` | |
 | `BROKER_IP_ADDR*`, `BROKER_PORT` | `192.168.99.1`, `1883` | MQTT broker (the historian server). |
 
@@ -202,16 +216,18 @@ therefore gets its own MAC address and PTP clock identity without any configurat
 Work through these checks after flashing:
 
 1. **UART boot output.** Expect lines in this order:
+   - `Firmware 8338d6b, node_01 at 192.168.99.50`: check the version, name and address.
    - `PTP: kernel clock 100000000 Hz, nominal addend 0x80000000`
    - `PTP: board MAC = ...`
    - `MQTT connected`
-2. **PTP.** Within a few seconds of the first Sync, the servo should report:
+2. **PTP.** Within a few seconds of the first Sync, expect:
+   - `PTP: master timescale PTP, UTC offset 37 s (valid)`
    - `PTP servo: measuring frequency offset`
    - `PTP servo: frequency offset = ... ppb`
    - `PTP servo: STEP applied`
-   - `PTP: master timescale PTP, UTC offset 37 s (valid)`
+   - `PTP: PPS armed, first edge at sec=...`
 
-   After that it prints one `PTP offset (P2P) = ... ns` line per Sync. Through a transparent clock,
+   After that it prints one `PTP offset (P2P) = 0.000000008 s` line per Sync. Through a transparent clock,
    expect offsets of tens of nanoseconds. Once 8 consecutive offsets are under 1 µs, the `DAQ ...`
    stats line shows `lock=1`.
 3. **Acquisition.** In the once-a-second `DAQ` line:
@@ -225,7 +241,8 @@ Work through these checks after flashing:
    ```sh
    mosquitto_sub -h 192.168.99.1 -t 'microgrid/#' -v
    ```
-   You should see six waveform messages every 5 s and a `ptp_status/servo` message every second.
+   You should see six waveform messages every 5 s, a `ptp_status/servo` message every second, and
+   the retained `status/firmware` message with the version the node runs.
    The full-rate stream: `mosquitto_sub -h 192.168.99.1 -t 'daq2/#' -C 470 | wc -c` should
    print about 780 kB, which is one second of packets.
 5. **Synchronisation between nodes.** Probe PB5 on two nodes with identical short leads on a
@@ -243,7 +260,7 @@ changed in a few places, each marked `local edit` and listed under
 `main.c`:
 1. initialises the system (clocks, HAL, USART2, Ethernet);
 2. initialises the PTP hardware clock (`ptp_core_init`) and the servo;
-3. starts lwIP with the static address from `node_config.h`;
+3. starts lwIP with the static address from the build options and `node_config.h`;
 4. starts FreeRTOS.
 
 The PTP slave attaches to the network interface when lwIP brings it up.
@@ -518,6 +535,16 @@ Verified with a 10 ms MQTT publish flood: 36,000 publishes in 90 s with no failu
 | `locked`, `stepped` | Lock indication; whether this update stepped the clock. |
 | `utc_offset_s`, `utc_announced` | TAI − UTC applied to all timestamps, and `1` if it came from the grandmaster's Announce rather than the 37 s default. |
 
+### Firmware version: `microgrid/<node>/status/firmware`
+
+```json
+{"ts":1791782417800117923,"firmware":"8338d6b"}
+```
+
+Published once per MQTT connection, after the first PTP clock step so that `ts` is real time. It's
+retained, so `mosquitto_sub -t 'microgrid/+/status/firmware' -v` shows what every node runs. The
+historian's Telegraf keeps `firmware` as a string field.
+
 ### DAQ2 binary packet: `daq2/<node>/samples`
 
 A 128-byte little-endian header followed by `frames × channels` `float32` values in row order. The
@@ -600,7 +627,7 @@ Power-DAQ_cmake/
 ├── generated/                 STM32CubeMX2 output (see local edits above)
 ├── middleware/                FreeRTOS, lwIP and the Ethernet interface glue
 ├── stm32c5xx_drivers/         ST HAL/LL drivers
-├── cmake/                     Toolchain and generated source lists
+├── cmake/                     Toolchain, generated source lists, fw_version.cmake (build version)
 ├── CMakeLists.txt             Project files and build options
 └── CMakePresets.json          debug_GCC_NUCLEO-C5A3ZG preset
 ```
