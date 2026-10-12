@@ -99,6 +99,11 @@ void ptp_slave_handle_sync(const ptp_header_t *hdr, const ptp_timestamp_t *origi
   g_ptp_slave.sync_seq_id = hdr->sequence_id;
   g_ptp_slave.t2 = t2;
   g_ptp_slave.sync_correction_ns = hdr->correction_ns;
+  if (!ptp_port_identity_equal(&hdr->source_port_identity, &g_ptp_slave.master_identity))
+  {
+    /* A new master's timescale is unknown until it announces */
+    g_ptp_slave.announce_word = 0;
+  }
   g_ptp_slave.master_identity = hdr->source_port_identity;
   g_ptp_slave.domain_number = hdr->domain_number;
 
@@ -141,6 +146,65 @@ void ptp_slave_handle_followup(const ptp_header_t *hdr, const ptp_timestamp_t *p
   /* else: stale/mismatched Follow_Up - drop silently */
 
   xSemaphoreGive(g_ptp_slave.lock);
+}
+
+void ptp_slave_handle_announce(const ptp_header_t *hdr, int16_t current_utc_offset)
+{
+  if (hdr->domain_number != PTP_SLAVE_DOMAIN)
+  {
+    return;
+  }
+
+  xSemaphoreTake(g_ptp_slave.lock, portMAX_DELAY);
+
+  /* No BMCA: only the master whose Sync is followed counts, so nothing is taken before the first Sync */
+  if (ptp_port_identity_equal(&hdr->source_port_identity, &g_ptp_slave.master_identity))
+  {
+    bool timescale = (hdr->flags & PTP_FLAG_PTP_TIMESCALE) != 0U;
+    bool valid = (hdr->flags & PTP_FLAG_UTC_OFFSET_VALID) != 0U;
+    uint32_t word = 1U | (timescale ? 2U : 0U) | (valid ? 4U : 0U) |
+                    ((uint32_t)(uint16_t)current_utc_offset << 16);
+    if (word != g_ptp_slave.announce_word)
+    {
+      printf("PTP: master timescale %s, UTC offset %d s (%s)\r\n", timescale ? "PTP" : "ARB",
+             (int)current_utc_offset, valid ? "valid" : "not valid");
+    }
+    g_ptp_slave.announce_word = word;
+  }
+
+  xSemaphoreGive(g_ptp_slave.lock);
+}
+
+ptp_announce_info_t ptp_slave_announce_info(void)
+{
+  uint32_t word = g_ptp_slave.announce_word;
+  ptp_announce_info_t info = {
+    .received = (word & 1U) != 0U,
+    .ptp_timescale = (word & 2U) != 0U,
+    .utc_offset_valid = (word & 4U) != 0U,
+    .utc_offset_s = (int16_t)(uint16_t)(word >> 16),
+  };
+  return info;
+}
+
+bool ptp_slave_utc_offset(int16_t *offset_s)
+{
+  ptp_announce_info_t info = ptp_slave_announce_info();
+  if (!info.received)
+  {
+    return false;
+  }
+  if (!info.ptp_timescale)
+  {
+    *offset_s = 0;
+    return true;
+  }
+  if (!info.utc_offset_valid)
+  {
+    return false;
+  }
+  *offset_s = info.utc_offset_s;
+  return true;
 }
 
 /* Combines the Sync's t1/t2 with the latest peer path delay. Caller must hold g_ptp_slave.lock. */

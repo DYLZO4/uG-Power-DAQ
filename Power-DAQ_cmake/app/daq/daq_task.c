@@ -12,6 +12,7 @@
 #include "stm32c5xx_ll_tim.h"
 #include "task.h"
 #include "eth_ptp.h"
+#include "ptp_slave.h"
 #include "ptp_servo.h"
 #include "eth_stats.h"
 #include "mqtt_task.h"
@@ -380,6 +381,11 @@ static void process_block(uint32_t seq)
     (active.aperture_calibrated ? DAQ_FLAG_APERTURE_CALIBRATED : 0U) |
     (output_channels == 8 ? DAQ_FLAG_NEUTRAL : 0U) |
     (subtract_neutral ? DAQ_FLAG_PHASE_NEUTRAL | DAQ_FLAG_NEUTRAL_INTERPOLATED : 0U);
+  int16_t utc_offset_s;
+  if (ptp_slave_utc_offset(&utc_offset_s)) {
+    p->flags |= DAQ_FLAG_UTC_OFFSET | ((uint32_t)(uint16_t)utc_offset_s << DAQ_FLAG_UTC_OFFSET_SHIFT);
+  }
+  if (ptp_slave_announce_info().ptp_timescale) p->flags |= DAQ_FLAG_PTP_TIMESCALE;
   if (!time_ok) ++g_daq_stats.timestamp_invalid;
   /* DMA rows are `ranks` wide per ADC; packet rows are `channels` wide */
   for (unsigned j = first; j < active.frames_per_packet; ++j) {

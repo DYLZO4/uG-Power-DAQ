@@ -8,6 +8,7 @@
 #include "lwip/apps/mqtt_opts.h"
 #include "node_config.h"
 #include "ptp_servo.h"
+#include "ptp_slave.h"
 #include "FreeRTOS.h"
 #include "task.h"
 #include <stdio.h>
@@ -18,9 +19,14 @@
  * 50 Hz cycle per channel as burst JSON for the historian; every packet is released straight
  * away so the DAQ never runs out of slots. */
 
-/* PTP (Power Profile) time is TAI; ts is published as Unix-epoch UTC.
- * TAI - UTC = 37 s since 2017-01-01. Fixed until Announce's currentUtcOffset is parsed. */
-#define TAI_UTC_OFFSET_NS  (37ULL * 1000000000ULL)
+/* PTP (Power Profile) time is TAI; ts is published as Unix-epoch UTC, using the master's
+ * announced TAI - UTC offset, or PTP_DEFAULT_UTC_OFFSET_S until it has announced one */
+static int64_t utc_offset_ns(void)
+{
+    int16_t offset_s = PTP_DEFAULT_UTC_OFFSET_S;
+    (void)ptp_slave_utc_offset(&offset_s);
+    return (int64_t)offset_s * 1000000000LL;
+}
 
 /* One 50 Hz cycle at ~1 kHz: every Nth frame, N = round(SAMPLE_PERIOD_NS / frame period), so
  * dt_ns is the real spacing (998424 ns at 30048 frames/s), not exactly 1 ms */
@@ -171,10 +177,12 @@ static void ptp_status_publish(void)
     ptp_status_seq = s.seq;
 
     /* Same timescale handling as the waveform bursts; before lock the master time can be small */
-    int64_t ts = (s.master_time_ns >= (int64_t)TAI_UTC_OFFSET_NS)
-               ? (s.master_time_ns - (int64_t)TAI_UTC_OFFSET_NS) : 0;
-    /* Worst case is ~160 bytes; each step checks for room so a short buffer drops, not overflows */
-    static char payload[192];
+    int16_t utc_offset_s = PTP_DEFAULT_UTC_OFFSET_S;
+    bool announced = ptp_slave_utc_offset(&utc_offset_s);
+    int64_t offset_ns = (int64_t)utc_offset_s * 1000000000LL;
+    int64_t ts = (s.master_time_ns >= offset_ns) ? (s.master_time_ns - offset_ns) : 0;
+    /* Worst case is ~200 bytes; each step checks for room so a short buffer drops, not overflows */
+    static char payload[256];
     const size_t cap = sizeof(payload);
     size_t pos = 0;
     const char *keys[3] = {"{\"ts\":", ",\"offset_ns\":", ",\"path_delay_ns\":"};
@@ -188,9 +196,10 @@ static void ptp_status_publish(void)
     /* locked/stepped as 0/1: Telegraf's JSON parser drops booleans */
     if (pos < cap) {
         pos += (size_t)snprintf(&payload[pos], cap - pos,
-                                ",\"freq_ppb\":%ld,\"state\":%u,\"locked\":%u,\"stepped\":%u}",
+                                ",\"freq_ppb\":%ld,\"state\":%u,\"locked\":%u,\"stepped\":%u"
+                                ",\"utc_offset_s\":%d,\"utc_announced\":%u}",
                                 (long)s.freq_ppb, (unsigned)s.state, s.locked ? 1U : 0U,
-                                s.stepped ? 1U : 0U);
+                                s.stepped ? 1U : 0U, (int)utc_offset_s, announced ? 1U : 0U);
     }
     if (pos >= sizeof(payload)) {
         g_mqtt_stats.json_dropped++;
@@ -250,7 +259,8 @@ static bool mqtt_service_connection(const struct mqtt_connect_client_info_t *ci,
 static void json_publish_cycle(void)
 {
     /* PTP time before lock counts from boot (< 37 s), so clamp rather than wrap */
-    uint64_t ts_utc = (cycle.ts_tai_ns >= TAI_UTC_OFFSET_NS) ? (cycle.ts_tai_ns - TAI_UTC_OFFSET_NS) : 0U;
+    uint64_t offset_ns = (uint64_t)utc_offset_ns();
+    uint64_t ts_utc = (cycle.ts_tai_ns >= offset_ns) ? (cycle.ts_tai_ns - offset_ns) : 0U;
 
     for (uint32_t c = 0; c < JSON_CHANNELS; c++) {
         static char payload[320];

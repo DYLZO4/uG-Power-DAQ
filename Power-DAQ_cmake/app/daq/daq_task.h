@@ -14,6 +14,9 @@
 #define DAQ_FLAG_PTP_LOCKED 1U          /* ptp_servo_is_locked() when the packet was built */
 #define DAQ_FLAG_TIME_VALID 2U          /* no PTP rate/phase change during any contributing sample */
 #define DAQ_FLAG_APERTURE_CALIBRATED 4U
+#define DAQ_FLAG_PTP_TIMESCALE 8U       /* the master announces TAI (ptpTimescale), not ARB */
+#define DAQ_FLAG_UTC_OFFSET 16U         /* bits 16..31 hold the master's TAI - UTC (int16 s; 0 on ARB) */
+#define DAQ_FLAG_UTC_OFFSET_SHIFT 16U
 #define DAQ_FLAG_NEUTRAL 32U           /* VN/IN columns present */
 #define DAQ_FLAG_PHASE_NEUTRAL 64U     /* VA/VB/VC are phase-to-neutral */
 #define DAQ_FLAG_NEUTRAL_INTERPOLATED 128U
@@ -42,8 +45,8 @@ typedef struct {
  * The payload is 128 + frames * channels * 4 bytes. Column c of frame i was sampled at
  *   first_time_ns + ((i * period_q32_ns) >> 32) + offset_ns[c]
  * (centres of the accumulated bursts, PTP/TAI time). Trust the time only with TIME_VALID and
- * PTP_LOCKED; absolute phase also needs aperture calibration. Flags 8/16 and bits 16..31 are
- * reserved for Announce's ptpTimescale/currentUtcOffset, which this PTP stack doesn't parse yet. */
+ * PTP_LOCKED; absolute phase also needs aperture calibration. Without UTC_OFFSET, the master
+ * hasn't announced a usable TAI - UTC offset yet and consumers apply their own. */
 typedef struct {
   uint32_t magic;                /* "DAQ2" */
   uint16_t version;              /* 2 */

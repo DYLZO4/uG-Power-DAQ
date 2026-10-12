@@ -20,9 +20,13 @@
 #define PTP_MSGTYPE_FOLLOW_UP               0x8U
 #define PTP_MSGTYPE_DELAY_RESP              0x9U
 #define PTP_MSGTYPE_PDELAY_RESP_FOLLOW_UP   0xAU
+#define PTP_MSGTYPE_ANNOUNCE                0xBU
 
 /* twoStepFlag is bit 1 of the first flagField octet; flags is read big-endian, so that octet is the high byte */
 #define PTP_FLAG_TWO_STEP       0x0200U
+/* Second flagField octet, set in Announce: currentUtcOffsetValid and ptpTimescale (TAI, not ARB) */
+#define PTP_FLAG_UTC_OFFSET_VALID  0x0004U
+#define PTP_FLAG_PTP_TIMESCALE     0x0008U
 
 #define PTP_ETHERTYPE_HIGH      0x88U
 #define PTP_ETHERTYPE_LOW       0xF7U

@@ -78,6 +78,11 @@ bool ptp_eth_try_handle_rx(struct pbuf *first_pbuf, hal_eth_rx_cb_pkt_data_t rx_
     ptp_slave_handle_pdelay_resp_followup(&hdr, &t3, &requesting_identity);
     PTP_TRACE("PDELAY_RESP_FOLLOW_UP seq=%u\r\n", hdr.sequence_id);
   }
+  else if ((hdr.message_type == PTP_MSGTYPE_ANNOUNCE) && (first_pbuf->len >= type_off + 2U + 46U))
+  {
+    ptp_slave_handle_announce(&hdr, (int16_t)ptp_rd_u16(&ptp_buf[44]));
+    PTP_TRACE("ANNOUNCE seq=%u\r\n", hdr.sequence_id);
+  }
 
   return true;
 }
