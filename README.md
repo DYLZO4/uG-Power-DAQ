@@ -164,8 +164,11 @@ The rest of the network settings are shared by every node, in `Power-DAQ_cmake/a
 | `NODE_NETMASK_ADDR*`, `NODE_GW_ADDR*` | `255.255.255.0`, `192.168.99.1` | |
 | `BROKER_IP_ADDR*`, `BROKER_PORT` | `192.168.99.1`, `1883` | MQTT broker (the historian server). |
 
-The Ethernet MAC address is derived from the chip's unique ID by the generated code. Every board
-therefore gets its own MAC address and PTP clock identity without any configuration.
+The Ethernet MAC address is built from the node's IP address: `02:00` followed by the four IP
+bytes, so `node_01` at 192.168.99.50 is `02:00:C0:A8:63:32`. It's locally administered, the same on
+every boot, and unique wherever the IP addresses are; the PTP clock identity is derived from it.
+`main.c` writes it over the generated code's address, which was derived from the chip's unique ID
+and came out different on every boot.
 
 ### Build options (pass to CMake as `-D<option>=<value>`)
 
@@ -218,7 +221,7 @@ Work through these checks after flashing:
 1. **UART boot output.** Expect lines in this order:
    - `Firmware 8338d6b, node_01 at 192.168.99.50`: check the version, name and address.
    - `PTP: kernel clock 100000000 Hz, nominal addend 0x80000000`
-   - `PTP: board MAC = ...`
+   - `PTP: board MAC = 02:00:C0:A8:63:32` (`02:00` plus the node's IP address)
    - `MQTT connected`
 2. **PTP.** Within a few seconds of the first Sync, expect:
    - `PTP: master timescale PTP, UTC offset 37 s (valid)`

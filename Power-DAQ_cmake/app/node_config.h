@@ -16,6 +16,11 @@
 #define NODE_IP_ADDR3      50
 #endif
 
+/* Locally administered unicast MAC built from the node's IP: 02:00:<a>:<b>:<c>:<d>. Stable across
+ * boots and unique wherever the IPs are. Replaces the generated UID-derived address, which
+ * changed on every boot. */
+#define NODE_MAC_ADDR { 0x02U, 0x00U, NODE_IP_ADDR0, NODE_IP_ADDR1, NODE_IP_ADDR2, NODE_IP_ADDR3 }
+
 #define NODE_NETMASK_ADDR0 255
 #define NODE_NETMASK_ADDR1 255
 #define NODE_NETMASK_ADDR2 255

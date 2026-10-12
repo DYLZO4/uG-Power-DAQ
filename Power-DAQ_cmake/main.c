@@ -34,6 +34,16 @@ struct netif gnetif;
 
 /* Private functions prototype -----------------------------------------------*/
 
+/* Overrides the generated MAC (mx_eth1.c) with NODE_MAC_ADDR. lwIP and the PTP clock identity read
+ * it back from these registers, so call after mx_eth1_init() and before mx_lwip_init(). The high
+ * register is written first: the MAC latches the address on the low-register write. */
+static void set_node_mac(void)
+{
+    static const uint8_t mac[6] = NODE_MAC_ADDR;
+    ETH1->MACA0HR = (ETH1->MACA0HR & 0xFFFF0000UL) | ((uint32_t)mac[5] << 8) | mac[4];
+    ETH1->MACA0LR = ((uint32_t)mac[3] << 24) | ((uint32_t)mac[2] << 16) | ((uint32_t)mac[1] << 8) | mac[0];
+}
+
 int __io_putchar(int ch) // Enables printf() to be used with UART2
 {
     /* A byte takes ~87 us at 115200: 2 ms only expires if the UART is stuck */
@@ -68,6 +78,7 @@ int main(void)
     if (heth1 == NULL) {
         printf("Error initializing ETH1\n");
     }
+    set_node_mac();
 
     ptp_core_init(); // Initialize the PTP core
     ptp_servo_init(); // Initialize the clock discipline servo
