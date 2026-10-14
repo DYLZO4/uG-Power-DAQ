@@ -149,12 +149,15 @@ server side.
 
 ### Per-node settings
 
-Set the identity with CMake options, one build directory per node (see [Quick start](#quick-start)):
+Set the identity and input scaling with CMake options, one build directory per node (see [Quick start](#quick-start)):
 
 | CMake option | Default | Meaning |
 |--------------|---------|---------|
 | `NODE_ID` | `node_01` | Used in every MQTT topic and in the client ID. It must be unique, and may contain only letters, digits, `_` and `-`. It's fixed at build time on purpose, so a replaced board can keep its historical identity. |
 | `NODE_IP_LAST` | `50` | Last octet of the node's static IP address (2–254). There is no DHCP. |
+| `NODE_SHIELD_VERSION` | `240V` | Input scaling: `24V` (30 V/V, 495 A/V), `240V` (not set yet; the build stops until it's filled in, in `app/node_config.h`) or `manual`. The scaling is shared by phases A–C and the neutral. |
+| `NODE_VOLTAGE_SCALE` | – | `manual` only: volts measured per volt at a voltage ADC pin. |
+| `NODE_CURRENT_SCALE` | – | `manual` only: amps measured per volt at a current ADC pin. |
 
 The rest of the network settings are shared by every node, in `Power-DAQ_cmake/app/node_config.h`:
 
@@ -186,7 +189,7 @@ and came out different on every boot.
 | `PTP_SLAVE_DOMAIN` | `app/ptp/ptp_slave.h` | `0` |
 | `PTP_DEFAULT_UTC_OFFSET_S` | `app/ptp/ptp_slave.h` | `37`: the TAI − UTC offset used until the grandmaster announces one. |
 | Servo gains, step and lock thresholds | `app/ptp/ptp_servo.c` | See [Servo](#servo-ptp_servoc). |
-| Channel zero codes and gains, VREF, aperture | `app/daq/daq_task.c` (`SHIELD_INPUTS`, `shield_defaults`) | Nominal schematic values. See [Known limitations](#known-limitations). |
+| Channel zero codes, VREF, aperture | `app/daq/daq_task.c` (`SHIELD_INPUTS`, `shield_defaults`) | Nominal schematic values. See [Known limitations](#known-limitations). The gains come from `NODE_SHIELD_VERSION` above. |
 | `JSON_INTERVAL_MS`, `SAMPLES_PER_MSG` | `app/mqtt/mqtt_task.c` | 5000 ms, 20 samples |
 
 ## Network and PTP setup
@@ -645,8 +648,8 @@ Power-DAQ_cmake/
 ## Known limitations
 
 - **Calibration.**
-  - Channel zero codes, gains (2.0 V/V for voltage, 20 A/V for current) and VREF (3.3 V) are the
-    shield's nominal schematic values.
+  - Channel zero codes and VREF (3.3 V) are the shield's nominal schematic values, and the
+    per-version gains are nominal too.
   - The trigger-to-sampling aperture (~150 ± 500 ns) and the front end's phase response are not
     calibrated.
   - Absolute amplitude, phase and power accuracy depend on a calibration that hasn't been done yet.

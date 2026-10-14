@@ -12,6 +12,7 @@
 #include "stm32c5xx_ll_tim.h"
 #include "task.h"
 #include "eth_ptp.h"
+#include "node_config.h"
 #include "ptp_slave.h"
 #include "ptp_servo.h"
 #include "eth_stats.h"
@@ -54,12 +55,14 @@ static TickType_t last_block_tick;   /* when the task last processed a block, or
 static uint64_t block_sequence_base;
 static uint32_t last_block_sequence;
 /* Shield rev 1 CN7 pins: {port, pin, ADC channel, zero code, units per volt} in daq_signal_t order.
- * Gains are the schematic's nominal values until calibrated. */
+ * Gains come from node_config.h (per node, set by CMake). */
+#define SHIELD_V ((float)(NODE_VOLTAGE_SCALE))
+#define SHIELD_I ((float)(NODE_CURRENT_SCALE))
 #define SHIELD_INPUTS { \
-  {GPIOC, 2, 10, 2048.0f, 2.0f}, {GPIOC, 3, 11, 2048.0f, 2.0f}, \
-  {GPIOB, 0, 0, 2048.0f, 2.0f}, {GPIOC, 0, 8, 2048.0f, 20.0f}, \
-  {GPIOH, 5, 13, 2048.0f, 20.0f}, {GPIOH, 4, 12, 2048.0f, 20.0f}, \
-  {GPIOE, 13, 9, 2048.0f, 2.0f}, {GPIOA, 4, 4, 2048.0f, 20.0f} }
+  {GPIOC, 2, 10, 2048.0f, SHIELD_V}, {GPIOC, 3, 11, 2048.0f, SHIELD_V}, \
+  {GPIOB, 0, 0, 2048.0f, SHIELD_V}, {GPIOC, 0, 8, 2048.0f, SHIELD_I}, \
+  {GPIOH, 5, 13, 2048.0f, SHIELD_I}, {GPIOH, 4, 12, 2048.0f, SHIELD_I}, \
+  {GPIOE, 13, 9, 2048.0f, SHIELD_V}, {GPIOA, 4, 4, 2048.0f, SHIELD_I} }
 /* Uncalibrated estimate of the trigger-to-sampling delay (~150 ns); measure it on the board.
  * Decimation is set by daq_pipeline_init() for ~30 kHz frames since it depends on DAQ_RAW_HZ. */
 #define DAQ_DEFAULT_APERTURE_TICKS ((int32_t)(150ULL * DAQ_TIMER_HZ / 1000000000ULL))

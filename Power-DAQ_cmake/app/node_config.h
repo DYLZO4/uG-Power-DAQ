@@ -8,6 +8,31 @@
 #define NODE_ID           "node_01"
 #endif
 
+/* ---- Per-node input scaling: version set by CMake (NODE_SHIELD_VERSION) ----
+ * NODE_VOLTAGE_SCALE / NODE_CURRENT_SCALE are the measured V or A per volt at the ADC pin, shared
+ * by phases A, B, C and the neutral. The 24V and 240V versions use the values below; manual takes
+ * them from CMake (NODE_VOLTAGE_SCALE, NODE_CURRENT_SCALE). */
+#define NODE_SHIELD_24V    1
+#define NODE_SHIELD_240V   2
+#define NODE_SHIELD_MANUAL 3
+#ifndef NODE_SHIELD_VERSION
+#define NODE_SHIELD_VERSION NODE_SHIELD_240V
+#endif
+
+#if NODE_SHIELD_VERSION == NODE_SHIELD_24V
+#define NODE_VOLTAGE_SCALE 30.0   /* V per V */
+#define NODE_CURRENT_SCALE 495.0  /* A per V */
+#elif NODE_SHIELD_VERSION == NODE_SHIELD_240V
+/* TODO: fill in the 240V version's scaling, then delete the #error */
+#error "240V scaling not set yet: define NODE_VOLTAGE_SCALE and NODE_CURRENT_SCALE in node_config.h, or build with -DNODE_SHIELD_VERSION=24V or manual"
+#elif NODE_SHIELD_VERSION == NODE_SHIELD_MANUAL
+#if !defined(NODE_VOLTAGE_SCALE) || !defined(NODE_CURRENT_SCALE)
+#error "Manual scaling needs NODE_VOLTAGE_SCALE and NODE_CURRENT_SCALE"
+#endif
+#else
+#error "Unknown NODE_SHIELD_VERSION"
+#endif
+
 /* ---- Per-node static network config ---- */
 #define NODE_IP_ADDR0      192
 #define NODE_IP_ADDR1      168
