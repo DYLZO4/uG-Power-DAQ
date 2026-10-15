@@ -11,6 +11,7 @@
             "name": "debug_GCC_NUCLEO-C5A3ZG",
             "cacheVariables": {
                 "CMAKE_BUILD_TYPE": "${presetName}",
+                "MQTT_PUBLISH_DAQ2": "ON",
                 "TOOLCHAIN_FILE": "GCC.14.3.1.cmake"
             },
             "inherits": "default"

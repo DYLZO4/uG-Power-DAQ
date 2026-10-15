@@ -19,9 +19,12 @@
 #define NODE_SHIELD_VERSION NODE_SHIELD_240V
 #endif
 
+/* SELECT SHIELD VOLTAGE CONFIGURATION HERE */
+#define NODE_SHIELD_VERSION NODE_SHIELD_24V
+
 #if NODE_SHIELD_VERSION == NODE_SHIELD_24V
-#define NODE_VOLTAGE_SCALE 30.0   /* V per V */
-#define NODE_CURRENT_SCALE 495.0  /* A per V */
+#define NODE_VOLTAGE_SCALE (30.0f)   /* V per V */
+#define NODE_CURRENT_SCALE (2.020202f)  /* A per V */
 #elif NODE_SHIELD_VERSION == NODE_SHIELD_240V
 /* TODO: fill in the 240V version's scaling, then delete the #error */
 #error "240V scaling not set yet: define NODE_VOLTAGE_SCALE and NODE_CURRENT_SCALE in node_config.h, or build with -DNODE_SHIELD_VERSION=24V or manual"
