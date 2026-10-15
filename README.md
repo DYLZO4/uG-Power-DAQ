@@ -117,10 +117,11 @@ otherwise (see `DAQ_TIMER_HZ`).
 git clone git@github.com:DYLZO4/uG-Power-DAQ.git
 cd uG-Power-DAQ/Power-DAQ_cmake
 
-# 1. Configure one build directory per node, giving each a unique name and IP address
-#    (the full-rate DAQ2 stream is on by default)
-cmake --preset debug_GCC_NUCLEO-C5A3ZG -B build/node_01 -DNODE_ID=node_01 -DNODE_IP_LAST=50
-cmake --preset debug_GCC_NUCLEO-C5A3ZG -B build/node_02 -DNODE_ID=node_02 -DNODE_IP_LAST=51
+# 1. Configure one build directory per node, giving each a unique name and IP address and the
+#    shield version for its input scaling (see Per-node settings; the full-rate DAQ2 stream is on
+#    by default)
+cmake --preset debug_GCC_NUCLEO-C5A3ZG -B build/node_01 -DNODE_ID=node_01 -DNODE_IP_LAST=50 -DNODE_SHIELD_VERSION=24V
+cmake --preset debug_GCC_NUCLEO-C5A3ZG -B build/node_02 -DNODE_ID=node_02 -DNODE_IP_LAST=51 -DNODE_SHIELD_VERSION=24V
 
 # 2. Build
 cmake --build build/node_01
