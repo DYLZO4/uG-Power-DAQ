@@ -44,10 +44,11 @@ acquisition pipeline and the publishing pipeline are written for this project an
 
 ## What a node does
 
-- **Samples six channels simultaneously:** VA, VB, VC, IA, IB, IC, plus optionally the neutral
-  voltage and current.
-  - The three ADCs are triggered together by one hardware timer, giving 30,048 frames per second.
-  - Each value is the average of a hardware-accumulated burst of conversions.
+- **Continuously scans six inputs:** VA, VB, VC together, then IA, IB, IC together, plus optionally
+  a third rank for the neutral voltage/current and one discarded result.
+  - One hardware trigger starts all three ADCs together; complete scans then repeat without guard gaps.
+  - The DAQ task averages 26 successive scans into each 30,048 Hz output frame (17 scans and
+    30,637 Hz with neutral), while DMA continues acquiring.
 - **Timestamps every frame in PTP time.**
   - The node's Ethernet MAC clock is disciplined to a grandmaster by a hardware-timestamping PTP
     slave.
@@ -179,7 +180,7 @@ and came out different on every boot.
 | Option | Default | Meaning |
 |--------|---------|---------|
 | `MQTT_PUBLISH_DAQ2` | `ON` | Publish every acquisition packet in binary on `daq2/<node>/samples`: ~470 packets/s, ~6.3 Mbit/s. Required to store full-rate data. Turn it off to send only the JSON snapshots and PTP status. |
-| `DAQ_SHIELD_PROFILE` | `six` | `six`: VA–VC and IA–IC. `backend`: also raw VN and IN, so the historian can subtract the neutral. `mcu`: also subtract the interpolated VN from the phase voltages on the node. The neutral profiles scan three slots per frame, which changes the frame rate to 30,637 frames/s. |
+| `DAQ_SHIELD_PROFILE` | `six` | `six`: VA–VC and IA–IC. `mcu`: eight inputs with neutral subtracted on the node before averaging; use this for phase-to-neutral measurements with the existing historian. `backend`: eight raw inputs without subtraction (requires a receiver implementing it; the current historian stores those voltages unchanged). Neutral profiles average 17 continuous three-rank scans into each 30,637 Hz output frame. |
 | `PTP_VERBOSE` | `0` | Logs every PTP message and PI term. It floods the UART, so use it for debugging only. Enable it with `-DCMAKE_C_FLAGS=-DPTP_VERBOSE=1`. |
 
 ### Compile-time constants worth knowing
@@ -387,24 +388,28 @@ Measured in the lab, through a peer-to-peer transparent-clock switch with a hard
 
 #### Sampling
 
-- **Triggering.** TIM1 runs from HCLK with `ADSYNC`. Its TRGO2 update event triggers ADC1, ADC2 and
-  ADC3 on the same clock edge.
-- **Slots.** Each trigger runs one **slot**:
-  - every ADC converts one channel, repeatedly;
-  - the hardware oversampler accumulates `accumulation` 12-bit conversions without shifting;
-  - each conversion takes 64 HCLK ticks (3 sampling + 13 SAR cycles at HCLK/4), so each ADC runs
-    at 1.5625 MSPS;
-  - 4 guard conversions are added per slot for settling.
-- **Frames.** A frame is 2 slots (six-channel profile: phase voltages, then phase currents) or
-  3 slots (neutral profiles):
-  - The six-channel default accumulates 22 conversions per slot, giving a 33.28 µs frame period
-    (**30,048 frames/s**).
-  - Each value is the average of a 14 µs burst, which suppresses noise above the bandwidth of
-    interest.
-  - Currents are sampled one slot (**16.64 µs**) after their voltages. This offset is published with
-    every packet, so consumers can correct for it.
-- **DMA.** Per ADC, an LPDMA linked-list ring of 4 blocks receives 64 frames per block. The DMA
-  interrupt queues a block once all three ADCs have completed it. It detects overruns by checking
+- **Triggering.** TIM1 uses HCLK and `ADSYNC`. One TRGO2 update starts ADC1, ADC2 and ADC3 on
+  the same clock edge; TIM1 then stops in one-pulse mode. The ADCs remain in continuous scan
+  mode, with discontinuous mode and hardware oversampling disabled.
+- **Raw scans.** Each ADC performs one conversion per rank at 1.5625 MSPS, with no programmed
+  guard gaps: 64 HCLK ticks (3 sampling + 13 SAR clocks at HCLK/4) per conversion.
+
+  | Rank | ADC1 | ADC2 | ADC3 |
+  |------|------|------|------|
+  | 1 | VA | VB | VC |
+  | 2 | IA | IB | IC |
+  | 3, neutral profiles only | IN | IB (discarded) | VN |
+
+  Six-input scans repeat every 1.28 µs; eight-input scans repeat every 1.92 µs. All phase
+  voltages share an instant, as do all phase currents. Currents follow voltages by **640 ns**;
+  neutral readings follow voltages by **1280 ns**. These offsets are transmitted in every packet.
+- **Output frames.** Software averages successive same-channel samples across 26 complete raw
+  scans in six-input mode (33.28 µs, **30,048 frames/s**) or 17 scans in neutral mode (32.64 µs,
+  **30,637 frames/s**). Accumulators carry across DMA blocks, and output packets still contain
+  64 frames by default. This is block averaging, with the limited alias rejection of a boxcar filter.
+- **DMA.** Each ADC has a linked-list ring of 4 blocks, each holding **256 complete raw scans**.
+  The three rings reserve 36 KiB in total. The task averages one completed block while DMA writes
+  the next. The interrupt queues a block once all three ADCs have completed it, checking
   that:
   - the completion arrived on time against TIM2;
   - the ring slot wasn't reused before processing;
@@ -416,9 +421,9 @@ Measured in the lab, through a peer-to-peer transparent-clock switch with a hard
   `20 ns × addend / 2^32` of PTP time.
 - **Start phase.** At capture start, TIM1's actual start phase is measured against TIM2 rather than
   assumed.
-- **Per-block mapping.** When a block is processed, a coherent PTP snapshot is taken alongside a
-  TIM2 reading. Every frame's time is then computed as the **centre of its accumulated burst**, in
-  PTP time. A fixed trigger-to-sampling aperture (~150 ns, uncalibrated) is included.
+- **Packet mapping.** When a packet is complete, a coherent PTP snapshot is taken alongside a
+  TIM2 reading. Every frame's time is computed as the **centre of its contributing same-channel
+  samples**, in PTP time. A fixed trigger-to-sampling aperture (~150 ns, uncalibrated) is included.
 - **`TIME_VALID`.** A packet is marked time-valid only if no PTP rate or phase change happened
   since its earliest contributing sample. In practice, the packet in flight when each Sync adjusts
   the rate (about 1 in 470) is flagged. Its timestamps are still continuous to within nanoseconds,
@@ -434,27 +439,41 @@ Measured in the lab, through a peer-to-peer transparent-clock switch with a hard
 - **Scaling.** Each sum is scaled to volts or amps:
   `(sum − zero_code × accumulation) × −units_per_volt × VREF / (4096 × accumulation)`.
   The minus sign is there because the shield's front end inverts.
-- **Neutral (`mcu` profile).** VN is linearly interpolated to the phase-voltage instant, two-thirds
-  of a frame earlier, and subtracted from VA, VB and VC.
+- **Neutral (`mcu` profile).** At each raw phase-voltage instant, VN is interpolated as
+  `(2 × previous_scan_VN + current_scan_VN) / 3`, then subtracted from VA, VB and VC before
+  averaging. The preceding VN is 640 ns before V; the current VN is 1280 ns after it. The first
+  raw scan supplies history; subsequent scans all contribute to contiguous averaging groups.
+  Raw averaged VN and IN are also transmitted. `PHASE_NEUTRAL` and `NEUTRAL_INTERPOLATED`
+  identify the corrected phase voltages. No historian changes are needed.
 - **Buffering.** Packets come from a 12-slot pool and go to a ready queue. The DAQ task never
-  blocks: with no free slot, the block is dropped and counted. The drop also shows as a gap in
+  blocks: with no free slot, one output packet's frames are dropped and counted. Averaging and
+  neutral history continue, so the drop also shows as a gap in
   `first_output_index`.
 - **Ring ownership.** It is checked both before and after processing, so data that DMA has
   already overwritten is never published.
-- **Fault recovery.** On a DMA error or overrun, the triggers stop immediately in the interrupt.
+- **Fault recovery.** On a DMA error or overrun, ADC stop requests are issued immediately in the interrupt.
   The DAQ task then stops the ADCs and DMA (with bounded waits), waits 10 ms, and restarts
   capture.
 - **Stall detection.** The interrupt's checks only run when a block completes, so they can't see
   the interrupts stopping altogether (a lost IRQ, a hung DMA channel, a stopped trigger). The DAQ
   task therefore also checks, every time it wakes (at least every 20 ms), that a block has arrived
-  within the last 100 ms (`DAQ_STALL_MS`, ~47 blocks) while capture is running. If not, it counts
-  a stall, sets fault 5, and takes the same restart path. In a test with an induced stall,
-  capture recovered on its own with a 151 ms gap in the stored data.
+  within the last 100 ms (`DAQ_STALL_MS`) while capture is running. If not, it counts
+  a stall, sets fault 5, and takes the same restart path.
 - **Reconfiguration at run time.** `daq_request_config()` validates a new configuration (pins,
   channels, accumulation, frames per packet, gains, aperture) and applies it with a controlled
   restart. Each restart increments `config_epoch`.
 - **Host-testable maths.** `daq_layout.h` and `daq_math.h` hold the scan layout and timing
-  arithmetic with no hardware access, so they can be tested on a PC.
+  arithmetic with no hardware access. Run the continuous-scan, DMA-boundary, neutral-alignment
+  and timestamp tests using a native compiler:
+
+  ```sh
+  cmake -S Power-DAQ_cmake/tests -B Power-DAQ_cmake/build/host-tests
+  cmake --build Power-DAQ_cmake/build/host-tests
+  ctest --test-dir Power-DAQ_cmake/build/host-tests --output-on-failure
+  python Power-DAQ_cmake/tests/test_historian_compat.py ../uG-Historian
+  ```
+
+  The compatibility test uses NumPy and reads the historian's existing decoder without modifying it.
 
 ### MQTT publishing (`app/mqtt/`)
 
@@ -528,7 +547,7 @@ Verified with a 10 ms MQTT publish flood: 36,000 publishes in 90 s with no failu
 
 | Field | Meaning |
 |-------|---------|
-| `ts` | UTC Unix time in nanoseconds of the first sample. It is the centre of that sample's ADC burst, in PTP time minus the TAI − UTC offset. Currents are stamped one ADC slot (16.64 µs) after their voltages. |
+| `ts` | UTC Unix time in nanoseconds of the first averaged sample. It is the centre of its contributing same-channel conversions, in PTP time minus the TAI − UTC offset. Currents are stamped 640 ns after their voltages. |
 | `sync` | `1` if the PTP servo was locked when the cycle started. Integers are used because Telegraf drops JSON booleans. |
 | `dt_ns` | Sample spacing. Sample *k* was taken at `ts + k × dt_ns`. |
 | `v` | Volts or amps, with 2 decimal places. |
@@ -577,8 +596,8 @@ structure is `daq_packet_t` in `app/daq/daq_task.h`, and [uG-Historian's
 | `uncertainty_ns` | u32 | Mapping + aperture uncertainty. It excludes PTP and analogue error. |
 | `config_epoch` | u32 | Changes on every capture (re)start. |
 | `nominal_raw_hz` | u32 | Conversion rate per ADC. |
-| `channels`, `ranks`, `neutral_mode` | u16, u8, u8 | 6 or 8 columns; slots per frame; profile. |
-| `rank_period_ticks`, `accumulation`, `reserved` | u32, u16, u16 | |
+| `channels`, `ranks`, `neutral_mode` | u16, u8, u8 | 6 or 8 columns; ranks per raw scan; profile. |
+| `rank_period_ticks`, `accumulation`, `reserved` | u32, u16, u16 | 64 ticks per raw conversion; complete scans averaged per output frame; 0. |
 | `value_ids[8]` | u8 | Signal in each column (VA, VB, VC, IA, IB, IC, VN, IN = 0–7; 255 unused). |
 | `offset_ns[8]` | u32 | Sampling offset of each column from column 0. |
 | `frame_period_ticks`, `reserved_tail[2]` | u32 | |
@@ -593,16 +612,17 @@ Besides the PTP lines described under [Verifying a node](#verifying-a-node), `DA
 three lines every second:
 
 ```
-DAQ run=1 mode=0 cols=6 accum=22 blocks=... ov=0 dma=0 drop=0 tsbad=... cycles=... fault=0 restarts=0 stalls=0 lock=1
+DAQ run=1 mode=0 cols=6 accum=26 blocks=... ov=0 dma=0 drop=0 tsbad=... cycles=... fault=0 restarts=0 stalls=0 lock=1
 MQTT conn=1 connfail=0 json=... json_drop=0 ptp=... daq2=... daq2_drop=0 cbfail=0
 SYS ETH full=0 txerr=0 rxdrop=0 lin=... readymax=... heapmin=... daqstack=... ptp_timeouts=0
 ```
 
 | Counter | Meaning |
 |---------|---------|
-| `ov`, `dma`, `drop` | ADC/DMA overruns, DMA errors, and blocks dropped for lack of a packet slot. All should stay at 0. |
+| `ov`, `dma`, `drop` | ADC/DMA overruns, DMA errors, and output packets dropped for lack of a packet slot. All should stay at 0. |
+| `blocks` | Processed raw DMA blocks, about 3052/s for six inputs or 2035/s with neutral. |
 | `tsbad` | Packets not time-valid. About 1 per second is normal. |
-| `cycles` | Worst-case block processing time, in CPU cycles. |
+| `cycles` | Worst raw-block processing time, in CPU cycles, including preemption. Blocks arrive every 32,768 cycles (six inputs) or 49,152 cycles (neutral). Sustained processing must keep up with that cadence. |
 | `fault` | Last fault: 1 DMA, 2 overrun, 3 raw queue full, 4 start failed, 5 stall, 7 stop unconfirmed. |
 | `restarts`, `stalls` | Capture restarts after a fault, and how many of them were stalls (see [Processing and recovery](#processing-and-recovery)). All should stay at 0. |
 | `json_drop`, `daq2_drop`, `cbfail` | Publishes that couldn't be queued, or that failed later. |

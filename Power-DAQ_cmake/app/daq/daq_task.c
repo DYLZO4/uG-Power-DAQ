@@ -22,16 +22,16 @@
 #include <stdio.h>
 #include <math.h>
 #define RING_BLOCKS 4U
-/* A block completes every ~2.1 ms while capturing. The DMA interrupt checks for every fault it can
- * see, but if the interrupts stop altogether (lost IRQ, hung DMA, stopped trigger), nothing would;
- * so the task restarts capture after this long without a block. ~47 blocks: never legitimate. */
+/* A raw block completes every ~0.33/0.49 ms. The DMA interrupt checks for every fault it can see,
+ * but if the interrupts stop altogether (lost IRQ, hung DMA, stopped ADC), nothing would;
+ * so the task restarts capture after this long without a block. */
 #define DAQ_STALL_MS 100U
 #define DMA_ERRORS (DMA_CSR_DTEF | DMA_CSR_ULEF | DMA_CSR_USEF)
 /* LPDMA linked-list node, fields in hardware fetch order, padded to 32 bytes. The 512-byte
  * alignment keeps all nodes inside one 64 KiB CLBAR window. */
 typedef struct { uint32_t ctr1, ctr2, cbr1, csar, cdar, cllr, pad[2]; } dma_node_t;
 static dma_node_t nodes[3][RING_BLOCKS] __attribute__((aligned(512)));
-static uint32_t sums[3][RING_BLOCKS][DAQ_MAX_FRAMES * DAQ_MAX_RANKS] __attribute__((aligned(32)));
+static uint32_t samples[3][RING_BLOCKS][DAQ_DMA_SCANS * DAQ_MAX_RANKS] __attribute__((aligned(32)));
 static ADC_TypeDef *const adc[3] = {ADC1, ADC2, ADC3};
 static DMA_Channel_TypeDef *const dma[3] = {LPDMA1_CH0, LPDMA1_CH1, LPDMA1_CH2};
 static const IRQn_Type dma_irq[3] = {LPDMA1_CH0_IRQn, LPDMA1_CH1_IRQn, LPDMA1_CH2_IRQn};
@@ -47,13 +47,12 @@ static uint32_t timer_origin, start_uncertainty_ns;
 static float zero_sum[DAQ_CHANNELS], gain_sum[DAQ_CHANNELS];
 static unsigned scan_ranks, output_channels;
 static uint32_t rank_ticks, frame_ticks;
-static float previous_neutral;
-static uint64_t previous_neutral_index;
-static bool previous_neutral_valid;
+static daq_decimator_t decimator;
+static daq_packet_t *building;
+static uint64_t next_output_index;
+static uint16_t skipped_frames;
 static uint64_t packet_sequence;
 static TickType_t last_block_tick;   /* when the task last processed a block, or capture started */
-static uint64_t block_sequence_base;
-static uint32_t last_block_sequence;
 /* Shield rev 1 CN7 pins: {port, pin, ADC channel, zero code, units per volt} in daq_signal_t order.
  * Gains come from node_config.h (per node, set by CMake). */
 #define SHIELD_V ((float)(NODE_VOLTAGE_SCALE))
@@ -153,29 +152,37 @@ static bool wait_bits(volatile uint32_t *reg, uint32_t mask, bool set)
   }
   return false;
 }
-/* Stops the triggers first, then the ADCs and DMA. False if any of them didn't confirm. */
+/* Continuous ADCs must be stopped explicitly; stopping TIM1 only removes the initial trigger. */
+static void halt_conversions(void)
+{
+  TIM1->CR1 &= ~TIM_CR1_CEN;
+  for (unsigned i = 0; i < 3; ++i)
+    if ((adc[i]->CR & (ADC_CR_ADSTART | ADC_CR_ADSTP)) == ADC_CR_ADSTART)
+      LL_ADC_REG_StopConversion(adc[i]);
+}
+/* Stops ADCs and DMA. False if any of them didn't confirm. */
 static bool stop_capture(void)
 {
-  TIM1->CR1 &= ~TIM_CR1_CEN; TIM2->CR1 &= ~TIM_CR1_CEN;
+  halt_conversions(); TIM2->CR1 &= ~TIM_CR1_CEN;
   g_daq_stats.running = 0;
   bool stopped = true;
   for (unsigned i = 0; i < 3; ++i) NVIC_DisableIRQ(dma_irq[i]);
   for (unsigned i = 0; i < 3; ++i) {
     if (adc[i]->CR & ADC_CR_ADSTART) {
-      LL_ADC_REG_StopConversion(adc[i]);
       stopped &= wait_bits(&adc[i]->CR, ADC_CR_ADSTART, false);
     }
     LL_DMA_DisableChannel(dma[i]);
     stopped &= wait_bits(&dma[i]->CCR, DMA_CCR_EN, false);
     dma[i]->CFCR = 0x3F00U; NVIC_ClearPendingIRQ(dma_irq[i]);
   }
+  if (building) { daq_packet_release(building); building = NULL; }
   xQueueReset(raw_queue);
   return stopped;
 }
-/* From the DMA ISR: stop triggering now, let the DAQ task do the recovery */
+/* From the DMA ISR: stop conversions now, let the DAQ task do the recovery */
 static void fault_isr(uint32_t code)
 {
-  TIM1->CR1 &= ~TIM_CR1_CEN; g_daq_stats.fault = code; fault_pending = 1;
+  halt_conversions(); g_daq_stats.fault = code; fault_pending = 1;
   BaseType_t wake = pdFALSE; vTaskNotifyGiveFromISR(processor, &wake); portYIELD_FROM_ISR(wake);
 }
 /* One ADC ring finished a block; once all three have, queue it for processing. Faults out if
@@ -187,9 +194,9 @@ static void dma_handler(unsigned ch)
   if (status & DMA_ERRORS) { ++g_daq_stats.dma_errors; fault_isr(1); return; }
   if (!(status & DMA_CSR_TCF) || fault_pending) return;
   uint32_t seq = completed[ch]++;
-  uint32_t block_ticks = active.frames_per_packet * frame_ticks;
+  uint32_t block_ticks = DAQ_DMA_SCANS * daq_raw_scan_ticks(scan_ranks);
   /* TCF is sticky, so two completions look like one: detect that from TIM2 instead */
-  if ((uint32_t)(TIM2->CNT - timer_origin - (seq + 1U) * block_ticks) >= block_ticks ||
+  if ((int32_t)(TIM2->CNT - timer_origin - DAQ_START_TICKS - (seq + 1U) * block_ticks) >= (int32_t)block_ticks ||
       seq - consumed >= RING_BLOCKS - 1U || (adc[ch]->ISR & ADC_ISR_OVR)) {
     ++g_daq_stats.overruns; fault_isr(2); return;
   }
@@ -216,13 +223,13 @@ static bool start_capture(const daq_config_t *c)
   active = *c; consumed = fault_pending = 0;
   scan_ranks = daq_scan_ranks(c->neutral_mode);
   output_channels = c->neutral_mode == DAQ_NEUTRAL_DISABLED ? 6U : 8U;
-  rank_ticks = daq_rank_ticks(c->decimation); frame_ticks = scan_ranks * rank_ticks;
-  previous_neutral_valid = false;
+  rank_ticks = DAQ_CONVERSION_TICKS;
+  frame_ticks = c->decimation * daq_raw_scan_ticks(scan_ranks);
+  memset(&decimator, 0, sizeof(decimator)); next_output_index = 0; skipped_frames = 0;
   for (unsigned i = 0; i < output_channels; ++i) {
     zero_sum[i] = c->input[i].zero_code * c->decimation;
     gain_sum[i] = -c->input[i].units_per_volt * c->reference_volts / (4096.0f * c->decimation);
   }
-  block_sequence_base = 0; last_block_sequence = 0;
   memset((void *)completed, 0, sizeof(completed)); xQueueReset(raw_queue);
   HAL_RCC_GPIOA_EnableClock(); HAL_RCC_GPIOB_EnableClock(); HAL_RCC_GPIOC_EnableClock();
   HAL_RCC_GPIOD_EnableClock(); HAL_RCC_GPIOE_EnableClock(); HAL_RCC_GPIOF_EnableClock();
@@ -232,9 +239,9 @@ static bool start_capture(const daq_config_t *c)
   HAL_RCC_ADC12_EnableClock(); HAL_RCC_ADC3_EnableClock();
   HAL_RCC_TIM1_EnableClock(); HAL_RCC_TIM2_EnableClock();
   /* ADSYNC order required by ST: ADC clocks, timer + ADSYNC, arm ADCs, then CEN */
-  TIM1->CR1 = TIM_CR1_ARPE;
+  TIM1->CR1 = TIM_CR1_ARPE | TIM_CR1_OPM;
   TIM1->CR2 = TIM_CR2_MMS_0 | TIM_CR2_MMS2_1; /* TRGO = enable, TRGO2 = update (triggers the ADCs) */
-  TIM1->PSC = 0; TIM1->ARR = rank_ticks - 1U; TIM1->RCR = 0;
+  TIM1->PSC = 0; TIM1->ARR = DAQ_START_TICKS - 1U; TIM1->RCR = 0;
   TIM1->EGR = TIM_EGR_UG; TIM1->CNT = 0; TIM1->SR = 0;
   TIM1->CR2 |= TIM_CR2_ADSYNC;
   TIM2->CR1 = 0; TIM2->PSC = 0; TIM2->ARR = UINT32_MAX;
@@ -256,7 +263,8 @@ static bool start_capture(const daq_config_t *c)
     LL_ADC_REG_SetDataTransferMode(adc[i], LL_ADC_REG_DMA_TRANSFER_UNLIMITED);
     LL_ADC_REG_SetSequencerLength(adc[i], scan_ranks == 2 ? LL_ADC_REG_SEQ_SCAN_ENABLE_2RANKS :
                                                         LL_ADC_REG_SEQ_SCAN_ENABLE_3RANKS);
-    LL_ADC_REG_SetSequencerDiscont(adc[i], LL_ADC_REG_SEQ_DISCONT_1RANK);
+    LL_ADC_REG_SetSequencerDiscont(adc[i], LL_ADC_REG_SEQ_DISCONT_DISABLE);
+    LL_ADC_REG_SetContinuousMode(adc[i], LL_ADC_REG_CONV_CONTINUOUS);
     static const uint32_t ranks[] = {LL_ADC_REG_RANK_1, LL_ADC_REG_RANK_2, LL_ADC_REG_RANK_3};
     for (unsigned rank = 0; rank < scan_ranks; ++rank) {
       const daq_input_t *in = &c->input[daq_slot_signal(i, rank)];
@@ -268,19 +276,14 @@ static bool start_capture(const daq_config_t *c)
       LL_ADC_SetChannelPreselection(adc[i], channel);
       LL_ADC_SetChannelSamplingTime(adc[i], channel, LL_ADC_SAMPLINGTIME_3CYCLES);
     }
-    if (c->decimation > 1) {
-      LL_ADC_ConfigOverSamplingRatioShift(adc[i], c->decimation, LL_ADC_OVS_SHIFT_NONE);
-      /* One trigger runs a slot's whole accumulation burst (TROVS clear); the sequencer then
-       * pauses until the next trigger (discontinuous, 1 rank) */
-      LL_ADC_SetOverSamplingDiscont(adc[i], LL_ADC_OVS_CONT);
-      LL_ADC_SetOverSamplingScope(adc[i], LL_ADC_OVS_REG_CONTINUED);
-    }
+    /* Oversampling stays disabled: V/I[/neutral] alternate on every raw scan. The task sums
+     * successive scans while linked-list DMA keeps acquiring into the other ring slots. */
     for (unsigned j = 0; j < RING_BLOCKS; ++j) {
       dma_node_t *n = &nodes[i][j];
       n->ctr1 = LL_DMA_SRC_DATA_WIDTH_WORD | LL_DMA_DEST_DATA_WIDTH_WORD | DMA_CTR1_DINC;
       n->ctr2 = requests[i] | LL_DMA_LINKEDLIST_XFER_EVENT_BLOCK;
-      n->cbr1 = c->frames_per_packet * scan_ranks * sizeof(uint32_t); n->csar = (uint32_t)&adc[i]->DR;
-      n->cdar = (uint32_t)sums[i][j];
+      n->cbr1 = DAQ_DMA_SCANS * scan_ranks * sizeof(uint32_t); n->csar = (uint32_t)&adc[i]->DR;
+      n->cdar = (uint32_t)samples[i][j];
       n->cllr = ((uint32_t)&nodes[i][(j + 1U) & 3U] & 0xFFFFU) | LL_DMA_UPDATE_ALL;
     }
     dma[i]->CLBAR = (uint32_t)nodes & 0xFFFF0000U;
@@ -301,9 +304,9 @@ static bool start_capture(const daq_config_t *c)
   uint32_t irq_mask = __get_PRIMASK(); __disable_irq();
   TIM2->CR1 |= TIM_CR1_CEN;
   TIM1->CR1 |= TIM_CR1_CEN;
-  for (unsigned attempt = 0; attempt < 64 && TIM1->CNT == 0 && TIM2->CNT < 256U; ++attempt) {}
+  for (unsigned attempt = 0; attempt < 64 && TIM1->CNT == 0 && TIM2->CNT < DAQ_START_TICKS; ++attempt) {}
   uint32_t before = TIM2->CNT, phase = TIM1->CNT, after = TIM2->CNT;
-  if (!phase || after >= rank_ticks) {
+  if (!phase || after >= DAQ_START_TICKS) {
     TIM1->CR1 &= ~TIM_CR1_CEN; __set_PRIMASK(irq_mask); return false;
   }
   timer_origin = before + (after - before) / 2U - phase;
@@ -336,36 +339,27 @@ static bool block_owned(uint32_t seq)
     if (completed[i] - seq >= RING_BLOCKS || (adc[i]->ISR & ADC_ISR_OVR)) return false;
   return g_daq_stats.running && !fault_pending;
 }
-/* Scales and timestamps one completed block into a packet and queues it for MQTT. In MCU
- * neutral mode, without the previous block's last VN the first frame can't be interpolated
- * and is skipped (visible in first_output_index/frames). */
-static void process_block(uint32_t seq)
+static void processing_overrun(void)
 {
-  uint32_t start = DWT->CYCCNT; daq_packet_t *p;
-  if (seq < last_block_sequence) block_sequence_base += UINT64_C(1) << 32;
-  last_block_sequence = seq;
-  uint64_t index = (block_sequence_base + seq) * active.frames_per_packet;
-  if (!block_owned(seq)) { ++g_daq_stats.overruns; previous_neutral_valid = false; return; }
-  if (xQueueReceive(free_queue, &p, 0) != pdPASS) { ++g_daq_stats.queue_drops; return; }
-  unsigned slot = seq & 3U;
+  ++g_daq_stats.overruns; halt_conversions();
+  g_daq_stats.fault = 2; fault_pending = 1;
+}
+/* Timestamp at publication so TIME_VALID covers every raw sample contributing to the packet. */
+static void finish_packet(daq_packet_t *p)
+{
   bool subtract_neutral = active.neutral_mode == DAQ_NEUTRAL_MCU;
-  unsigned first = subtract_neutral && (!previous_neutral_valid || previous_neutral_index + 1U != index) ? 1U : 0U;
-  if (first) {
-    previous_neutral = daq_scaled_sum(sums[2][slot][2], zero_sum[DAQ_VN], gain_sum[DAQ_VN]);
-    ++g_daq_stats.alignment_warmup_frames;
-  }
-  uint64_t first_index = index + first;
+  uint64_t first_index = p->first_output_index;
+  uint32_t origin = timer_origin + (subtract_neutral ? daq_raw_scan_ticks(scan_ranks) : 0U);
   ptp_clock_snapshot_t clock; uint32_t a, b;
   taskENTER_CRITICAL(); a = TIM2->CNT;
   bool time_ok = ptp_clock_snapshot(&clock); b = TIM2->CNT; taskEXIT_CRITICAL();
-  uint32_t ticks = timer_origin + daq_scan_center_tick(first_index, active.decimation, scan_ranks, 0, active.aperture_ticks);
+  uint32_t ticks = origin + daq_scan_center_tick(first_index, active.decimation, scan_ranks, 0, active.aperture_ticks);
   uint32_t middle = a + (uint32_t)(b - a) / 2U;
   p->magic = 0x32514144U; p->version = 2; p->header_bytes = 128;
-  p->sequence = packet_sequence++; p->first_output_index = first_index;
+  p->sequence = packet_sequence++;
   p->first_time_ns = daq_time_at_tick(clock.time_ns, middle, ticks, clock.addend);
   p->period_q32_ns = (uint64_t)frame_ticks * 20U * clock.addend;
-  p->decimation = (uint16_t)(scan_ranks * (active.decimation + DAQ_GUARD_CONVERSIONS));
-  p->frames = active.frames_per_packet - first;
+  p->decimation = (uint16_t)(scan_ranks * active.decimation);
   p->channels = output_channels; p->ranks = scan_ranks; p->neutral_mode = active.neutral_mode;
   p->rank_period_ticks = rank_ticks; p->frame_period_ticks = frame_ticks;
   p->accumulation = active.decimation; p->reserved = 0;
@@ -381,10 +375,9 @@ static void process_block(uint32_t seq)
   /* TIME_VALID: no PTP rate/phase change since the earliest sample this packet depends on
    * (including the previous VN when interpolating). A change over 1 s ago is always before it. */
   uint32_t earliest = daq_scan_first_tick(first_index, active.decimation, scan_ranks, 0, active.aperture_ticks);
-  if (subtract_neutral)
-    earliest = daq_scan_first_tick(first_index - 1U, active.decimation, scan_ranks, 2, active.aperture_ticks);
+  if (subtract_neutral) earliest -= DAQ_CONVERSION_TICKS;
   time_ok = time_ok && (clock.change_age_ms > 1000U ||
-    (int32_t)(timer_origin + earliest - clock.changed_timer_tick) >= 0);
+    (int32_t)(origin + earliest - clock.changed_timer_tick) >= 0);
   p->flags = (time_ok ? DAQ_FLAG_TIME_VALID : 0U) |
     (ptp_servo_is_locked() ? DAQ_FLAG_PTP_LOCKED : 0U) |
     (active.aperture_calibrated ? DAQ_FLAG_APERTURE_CALIBRATED : 0U) |
@@ -396,26 +389,52 @@ static void process_block(uint32_t seq)
   }
   if (ptp_slave_announce_info().ptp_timescale) p->flags |= DAQ_FLAG_PTP_TIMESCALE;
   if (!time_ok) ++g_daq_stats.timestamp_invalid;
-  /* DMA rows are `ranks` wide per ADC; packet rows are `channels` wide */
-  for (unsigned j = first; j < active.frames_per_packet; ++j) {
-    unsigned raw = j * scan_ranks;
-    float *v = &p->values[(j - first) * output_channels];
-    const uint32_t *r[3] = {&sums[0][slot][raw], &sums[1][slot][raw], &sums[2][slot][raw]};
-    daq_convert_frame(r, zero_sum, gain_sum, active.neutral_mode, &previous_neutral, v);
-  }
-  if (subtract_neutral) {
-    previous_neutral_index = index + active.frames_per_packet - 1U;
-    previous_neutral_valid = true;
+}
+/* Reduce complete raw scans, carrying both the accumulator and a partial output packet across
+ * DMA blocks. Stage completed packets until ownership of the entire source block is confirmed. */
+static void process_block(uint32_t seq)
+{
+  uint32_t start = DWT->CYCCNT;
+  daq_packet_t *pending[DAQ_POOL_SIZE]; unsigned pending_count = 0;
+  if (!block_owned(seq)) { processing_overrun(); return; }
+  unsigned slot = seq & (RING_BLOCKS - 1U);
+  for (unsigned scan = 0; scan < DAQ_DMA_SCANS;) {
+    unsigned raw = scan * scan_ranks;
+    const uint32_t *r[3] = {&samples[0][slot][raw], &samples[1][slot][raw], &samples[2][slot][raw]};
+    if (active.neutral_mode == DAQ_NEUTRAL_MCU && !decimator.have_neutral)
+      ++g_daq_stats.alignment_warmup_scans;
+    bool ready;
+    scan += daq_accumulate_scans(&decimator, r, active.neutral_mode, active.decimation,
+                                 DAQ_DMA_SCANS - scan, &ready);
+    if (!ready) continue;
+    uint64_t index = next_output_index++;
+    if (skipped_frames) { --skipped_frames; continue; }
+    if (!building) {
+      if (xQueueReceive(free_queue, &building, 0) != pdPASS) {
+        ++g_daq_stats.queue_drops; skipped_frames = active.frames_per_packet - 1U; continue;
+      }
+      building->first_output_index = index; building->frames = 0;
+    }
+    daq_convert_frame(&decimator, zero_sum, gain_sum, active.neutral_mode,
+                      &building->values[building->frames * output_channels]);
+    if (++building->frames == active.frames_per_packet) {
+      configASSERT(pending_count < DAQ_POOL_SIZE);
+      pending[pending_count++] = building; building = NULL;
+    }
   }
   __DMB();
   if (!block_owned(seq)) {
-    ++g_daq_stats.overruns; previous_neutral_valid = false; daq_packet_release(p); return;
+    for (unsigned i = 0; i < pending_count; ++i) daq_packet_release(pending[i]);
+    processing_overrun(); return;
   }
-  if (xQueueSend(g_daq_ready_queue, &p, 0) != pdPASS) {
-    ++g_daq_stats.queue_drops; daq_packet_release(p);
-  } else {
-    uint32_t depth = uxQueueMessagesWaiting(g_daq_ready_queue);
-    if (depth > g_daq_stats.ready_high_water) g_daq_stats.ready_high_water = depth;
+  for (unsigned i = 0; i < pending_count; ++i) {
+    daq_packet_t *p = pending[i]; finish_packet(p);
+    if (xQueueSend(g_daq_ready_queue, &p, 0) != pdPASS) {
+      ++g_daq_stats.queue_drops; daq_packet_release(p);
+    } else {
+      uint32_t depth = uxQueueMessagesWaiting(g_daq_ready_queue);
+      if (depth > g_daq_stats.ready_high_water) g_daq_stats.ready_high_water = depth;
+    }
   }
   ++g_daq_stats.blocks; uint32_t elapsed = DWT->CYCCNT - start;
   if (elapsed > g_daq_stats.max_processing_cycles) g_daq_stats.max_processing_cycles = elapsed;
@@ -450,8 +469,7 @@ void daq_task_run(void *arg)
     }
     if (g_daq_stats.running && !fault_pending &&
         (xTaskGetTickCount() - last_block_tick) > pdMS_TO_TICKS(DAQ_STALL_MS)) {
-      /* Stop the triggers and hand over to the fault path above, as the DMA interrupt does */
-      TIM1->CR1 &= ~TIM_CR1_CEN; ++g_daq_stats.stalls; g_daq_stats.fault = 5; fault_pending = 1;
+      halt_conversions(); ++g_daq_stats.stalls; g_daq_stats.fault = 5; fault_pending = 1;
     }
   }
 }

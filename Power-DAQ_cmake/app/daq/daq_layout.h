@@ -11,8 +11,9 @@
 #define DAQ_TIMER_HZ 100000000U
 #endif
 #define DAQ_CONVERSION_TICKS 64U  /* 3 sample + 13 SAR ADC clocks at HCLK/4 */
-#define DAQ_GUARD_CONVERSIONS 4U  /* trigger/oversampler/DMA settling margin per slot */
-#define DAQ_MAX_ACCUMULATION 1020U /* keeps the rank period inside TIM1's 16-bit ARR */
+#define DAQ_START_TICKS 256U      /* one shared trigger, then the ADCs scan continuously */
+#define DAQ_DMA_SCANS 256U        /* complete raw scans per DMA block, independent of decimation */
+#define DAQ_MAX_ACCUMULATION 1020U
 #define DAQ_RAW_HZ (DAQ_TIMER_HZ / DAQ_CONVERSION_TICKS) /* conversions/s per ADC: 1.5625 MHz at 100 MHz */
 /* Wire column order. Currents are conductor currents, never neutral-subtracted. */
 typedef enum { DAQ_VA, DAQ_VB, DAQ_VC, DAQ_IA, DAQ_IB, DAQ_IC, DAQ_VN, DAQ_IN } daq_signal_t;
@@ -34,42 +35,36 @@ static inline unsigned daq_scan_ranks(daq_neutral_mode_t mode)
 {
   return mode == DAQ_NEUTRAL_DISABLED ? 2U : 3U;
 }
-static inline uint32_t daq_rank_ticks(uint16_t accumulation)
+static inline uint32_t daq_raw_scan_ticks(unsigned ranks)
 {
-  return (accumulation + DAQ_GUARD_CONVERSIONS) * DAQ_CONVERSION_TICKS;
+  return ranks * DAQ_CONVERSION_TICKS;
 }
-/* Accumulation ratio (1..1020) giving the frame rate nearest target_hz; 0 selects the maximum.
- * Frame rate = DAQ_RAW_HZ / (ranks * (ratio + 4)); ties pick the shorter period. */
+/* Successive complete scans averaged per output frame. Ties pick the shorter period. */
 static inline uint16_t daq_scan_factor(uint32_t target_hz, unsigned ranks)
 {
   if (!target_hz) return DAQ_MAX_ACCUMULATION;
   uint64_t rate = (uint64_t)target_hz * ranks;
   uint32_t n = (uint32_t)(DAQ_RAW_HZ / rate);
-  if (n <= DAQ_GUARD_CONVERSIONS) return 1;
-  if (n >= DAQ_MAX_ACCUMULATION + DAQ_GUARD_CONVERSIONS) return DAQ_MAX_ACCUMULATION;
+  if (n < 1) return 1;
+  if (n >= DAQ_MAX_ACCUMULATION) return DAQ_MAX_ACCUMULATION;
   uint64_t a = (DAQ_RAW_HZ - rate * n) * (n + 1U);
   uint64_t b = (rate * (n + 1U) - DAQ_RAW_HZ) * n;
-  return (uint16_t)((a <= b ? n : n + 1U) - DAQ_GUARD_CONVERSIONS);
+  return (uint16_t)(a <= b ? n : n + 1U);
 }
 /* TIM2 tick (relative to the capture origin, mod 2^32) of the first conversion in a slot.
- * index counts frames, not DMA results; aperture is the trigger-to-sampling delay in ticks. */
+ * index counts averaged frames. Add one raw scan in MCU neutral mode (history warmup).
+ * aperture is the trigger-to-sampling delay in ticks. */
 static inline uint32_t daq_scan_first_tick(uint64_t index, uint16_t accumulation,
                                          unsigned ranks, unsigned rank, int32_t aperture)
 {
-  return (uint32_t)((index * ranks + rank + 1U) * daq_rank_ticks(accumulation)) + (uint32_t)aperture;
+  return DAQ_START_TICKS + (uint32_t)((index * accumulation * ranks + rank) * DAQ_CONVERSION_TICKS) +
+         (uint32_t)aperture;
 }
-/* Centre of the accumulated burst, i.e. the effective sample time of the averaged value */
+/* Centre of the successive same-channel samples contributing to an averaged frame */
 static inline uint32_t daq_scan_center_tick(uint64_t index, uint16_t accumulation,
                                           unsigned ranks, unsigned rank, int32_t aperture)
 {
   return daq_scan_first_tick(index, accumulation, ranks, rank, aperture) +
-         (accumulation - 1U) * (DAQ_CONVERSION_TICKS / 2U);
-}
-/* Neutral voltage at the phase-voltage sample time. VN is sampled two slots after the phases,
- * i.e. 2/3 of a frame later, so interpolate linearly between consecutive VN samples
- * (approximate for curved signals). */
-static inline float daq_neutral_at_phase(float previous, float current)
-{
-  return current + (previous - current) * (2.0f / 3.0f);
+         (accumulation - 1U) * daq_raw_scan_ticks(ranks) / 2U;
 }
 #endif

@@ -33,7 +33,7 @@ typedef struct {
 typedef struct {
   daq_input_t input[DAQ_CHANNELS]; /* daq_signal_t order */
   daq_neutral_mode_t neutral_mode;
-  uint16_t decimation;            /* conversions accumulated per slot, 1..1020 */
+  uint16_t decimation;            /* successive complete raw scans averaged per frame, 1..1020 */
   uint16_t frames_per_packet;     /* 16..128 */
   float reference_volts;          /* measured VREF+ */
   int32_t aperture_ticks;         /* trigger-to-sampling delay, DAQ_TIMER_HZ ticks */
@@ -44,7 +44,7 @@ typedef struct {
 /* DAQ2 packet: 128-byte header then frames x channels float32, rows packed at `channels` stride.
  * The payload is 128 + frames * channels * 4 bytes. Column c of frame i was sampled at
  *   first_time_ns + ((i * period_q32_ns) >> 32) + offset_ns[c]
- * (centres of the accumulated bursts, PTP/TAI time). Trust the time only with TIME_VALID and
+ * (centres of the averaged same-channel samples, PTP/TAI time). Trust the time only with TIME_VALID and
  * PTP_LOCKED; absolute phase also needs aperture calibration. Without UTC_OFFSET, the master
  * hasn't announced a usable TAI - UTC offset yet and consumers apply their own. */
 typedef struct {
@@ -55,7 +55,7 @@ typedef struct {
   uint64_t first_output_index;   /* frame index since capture start; gaps show dropped data */
   uint64_t first_time_ns;
   uint64_t period_q32_ns;        /* frame period in ns * 2^32 */
-  uint16_t decimation;           /* ranks * (accumulation + guard): raw conversions per frame */
+  uint16_t decimation;           /* ranks * accumulation: raw conversions per ADC per output frame */
   uint16_t frames;
   uint32_t flags;
   uint32_t ptp_epoch;            /* changes on every PTP step: don't interpolate across one */
@@ -87,7 +87,7 @@ typedef struct {
   volatile uint32_t restarts;           /* recoveries after acquisition faults */
   volatile uint32_t stalls;             /* capture running but no block for DAQ_STALL_MS: restarted */
   volatile uint32_t config_errors;
-  volatile uint32_t alignment_warmup_frames; /* frames skipped for missing neutral history */
+  volatile uint32_t alignment_warmup_scans; /* one raw scan at startup supplies neutral history */
   volatile uint32_t stop_timeouts;      /* ADC/DMA didn't confirm stop: capture stays off until the next config request */
   volatile uint32_t running;
   volatile uint32_t fault;              /* last fault: 1 DMA, 2 overrun, 3 raw queue full, 4 start failed, 5 stall, 7 stop unconfirmed */
@@ -103,7 +103,7 @@ bool daq_pipeline_init(void);
 /* Validates and queues a new configuration (a newer request replaces a pending one). The restart
  * is asynchronous: check g_daq_stats.fault and config_epoch to see whether it took. */
 bool daq_request_config(const daq_config_t *config);
-/* Accumulation ratio for the frame rate nearest target_hz (30 kHz -> 22 six-channel, 13 eight) */
+/* Raw scans averaged for the frame rate nearest target_hz (30 kHz -> 26 six-channel, 17 eight) */
 uint16_t daq_decimation_for_rate(uint32_t target_hz, daq_neutral_mode_t mode);
 /* Shield defaults (nominal schematic gains, ~30 kHz) for daq_request_config() */
 void daq_shield_config(daq_config_t *config, daq_neutral_mode_t mode);
