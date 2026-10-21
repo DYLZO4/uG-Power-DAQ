@@ -24,6 +24,9 @@
 #include "node_config.h"
 #include "eth_ptp.h"
 #include "ptp_servo.h"
+#if PTP_SCOPE_TIMESTAMP
+#include "ptp_scope.h"
+#endif
 #include "fw_version.h"
 
 /* Private typedef -----------------------------------------------------------*/
@@ -107,6 +110,13 @@ int main(void)
     {
       return (-1);
     }
+
+#if PTP_SCOPE_TIMESTAMP
+    if (!ptp_scope_start())
+    {
+      printf("PTP: scope timestamp output could not start\r\n");
+    }
+#endif
 
     vTaskStartScheduler(); // Start the FreeRTOS scheduler
 

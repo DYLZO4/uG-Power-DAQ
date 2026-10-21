@@ -60,6 +60,13 @@ target_compile_definitions(${CMAKE_PROJECT_NAME} PUBLIC DAQ_BOOT_NEUTRAL_MODE=${
 option(MQTT_PUBLISH_DAQ2 "Publish raw binary DAQ2 packets over MQTT" ON)
 target_compile_definitions(${CMAKE_PROJECT_NAME} PUBLIC MQTT_PUBLISH_DAQ2=$<BOOL:${MQTT_PUBLISH_DAQ2}>)
 
+# Test aid: label PB5 PPS edges with a separate UART timestamp on PA9 / CN10 pin 21.
+option(PTP_SCOPE_TIMESTAMP "Output PPS timestamp labels on USART1 TX / PA9 for scope testing" ON)
+target_compile_definitions(${CMAKE_PROJECT_NAME} PUBLIC PTP_SCOPE_TIMESTAMP=$<BOOL:${PTP_SCOPE_TIMESTAMP}>)
+if(PTP_SCOPE_TIMESTAMP)
+  target_sources(${CMAKE_PROJECT_NAME} PRIVATE app/ptp/ptp_scope.c)
+endif()
+
 # Node identity, set per build so every board is built from the same commit without editing
 # source. One build directory per node, e.g.
 #   cmake --preset debug_GCC_NUCLEO-C5A3ZG -B build/node_02 -DNODE_ID=node_02 -DNODE_IP_LAST=51

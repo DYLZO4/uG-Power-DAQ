@@ -87,7 +87,9 @@ acquisition pipeline and the publishing pipeline are written for this project an
 | VN (neutral voltage, optional) | PE13 | ADC3 IN9 | 3 |
 
 **Other pins:**
-- **PB5:** 1 PPS output (`ETH1_PPS_OUT`, AF10).
+- **PB5 / CN10 pin 17:** 1 PPS output (`ETH1_PPS_OUT`, AF10).
+- **PA9 / CN10 pin 21:** software PPS timestamp labels (`USART1_TX`, AF7), enabled by default
+  for scope testing. 1 Mbaud, 8 data bits, no parity, 1 stop bit, idle high, 3.3 V logic.
 - **PA2/PA3:** USART2, routed to the ST-LINK virtual COM port.
 - The Ethernet RMII pins are configured by the generated code (`generated/hal/mx_eth1.c`).
 
@@ -180,6 +182,7 @@ and came out different on every boot.
 | Option | Default | Meaning |
 |--------|---------|---------|
 | `MQTT_PUBLISH_DAQ2` | `ON` | Publish every acquisition packet in binary on `daq2/<node>/samples`: ~470 packets/s, ~6.3 Mbit/s. Required to store full-rate data. Turn it off to send only the JSON snapshots and PTP status. |
+| `PTP_SCOPE_TIMESTAMP` | `ON` | Send software timestamp labels on PA9 / CN10 pin 21 for oscilloscope tests. Set `OFF` to leave USART1 and PA9 unused by this test aid. |
 | `DAQ_SHIELD_PROFILE` | `six` | `six`: VA–VC and IA–IC. `mcu`: eight inputs with neutral subtracted on the node before averaging; use this for phase-to-neutral measurements with the existing historian. `backend`: eight raw inputs without subtraction (requires a receiver implementing it; the current historian stores those voltages unchanged). Neutral profiles average 17 continuous three-rank scans into each 30,637 Hz output frame. |
 | `PTP_VERBOSE` | `0` | Logs every PTP message and PI term. It floods the UART, so use it for debugging only. Enable it with `-DCMAKE_C_FLAGS=-DPTP_VERBOSE=1`. |
 
@@ -257,6 +260,25 @@ Work through these checks after flashing:
    2-channel oscilloscope, triggering on one. The skew between the rising edges is the
    node-to-node time error.
 
+### Comparing a waveform with the oscilloscope
+
+Use three scope channels: the analogue waveform, hardware PPS on **PB5 / CN10 pin 17**, and
+software timestamp on **PA9 / CN10 pin 21**. **CN10 pin 20 is digital ground.** The two timing
+outputs use 3.3 V logic. Trigger on the PPS rising edge at about 1.6 V, with DC coupling.
+
+The timestamp UART sends an ASCII line once per PTP second while the servo reports locked:
+`PPS,<PTP seconds>,<UTC offset seconds>\r\n`, for example `PPS,1792540800,37`.
+The number identifies the **preceding PPS rising edge**, not the UART start edge.
+Subtract the supplied UTC offset to get that edge's Unix UTC seconds, matching the DAQ packets.
+No checksum or special decoder is needed beyond UART at **1,000,000 baud, 8N1**, non-inverted.
+
+The message takes about 0.2 ms to transmit. It is sent by a low-priority task polling at 1 ms,
+so allow at least **5 ms after the PPS edge** in the record and confirm the entire line is
+captured. Scheduling can delay it further. Use the PPS edge for sub-sample alignment and the
+message only to identify its second. No labels are sent before lock, and a clock step or loss
+of lock resets the rollover detector. This test output does not change the hardware PPS,
+acquisition, existing console UART, or historian. Disable it with `-DPTP_SCOPE_TIMESTAMP=OFF`.
+
 ## Custom firmware
 
 Everything under `Power-DAQ_cmake/app/` is project code. The STM32CubeMX2-generated code was
@@ -269,7 +291,8 @@ changed in a few places, each marked `local edit` and listed under
 1. initialises the system (clocks, HAL, USART2, Ethernet);
 2. initialises the PTP hardware clock (`ptp_core_init`) and the servo;
 3. starts lwIP with the static address from the build options and `node_config.h`;
-4. starts FreeRTOS.
+4. initialises USART1 and creates the scope timestamp task when `PTP_SCOPE_TIMESTAMP=ON`;
+5. starts FreeRTOS.
 
 The PTP slave attaches to the network interface when lwIP brings it up.
 
@@ -281,6 +304,7 @@ The PTP slave attaches to the network interface when lwIP brings it up.
 | Timer service | 10 | PTP Delay_Req and Pdelay_Req timers and response timeouts. |
 | `MQTTTask` | 8 | Consumes packets, publishes JSON, PTP status and DAQ2. |
 | Link monitor | 5 | PHY link state. |
+| `PTPScope` | 2 | Sends a PPS second label on PA9 after each locked PTP second rollover. |
 | `DAQStats` | 1 | Prints the counters to the UART once a second. |
 
 Sampling preempts networking on purpose. PTP timestamps are captured in hardware, so delaying
