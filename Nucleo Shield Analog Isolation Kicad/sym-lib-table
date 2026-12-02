@@ -1,0 +1,12 @@
+(sym_lib_table
+	(version 7)
+	(lib (name "PPPC192LFBN_RC") (type "KiCad") (uri "${KIPRJMOD}/Libraries/PPPC192LFBN_RC/PPPC192LFBN_RC.kicad_sym") (options "") (descr ""))
+	(lib (name "Phoenix-1017514") (type "KiCad") (uri "${KIPRJMOD}/Libraries/Phoenix-1017514/Phoenix-1017514.kicad_sym") (options "") (descr ""))
+	(lib (name "TMCS1126B2AQDVGR") (type "KiCad") (uri "${KIPRJMOD}/Libraries/TMCS1126B2AQDVGR/TMCS1126B2AQDVGR.kicad_sym") (options "") (descr ""))
+	(lib (name "Passives") (type "KiCad") (uri "${KIPRJMOD}/Libraries/Passives/Passives.kicad_sym") (options "") (descr ""))
+	(lib (name "SPBW03F-05") (type "KiCad") (uri "${KIPRJMOD}/Libraries/SPBW03F_05/SPBW03F-05.kicad_sym") (options "") (descr ""))
+	(lib (name "ACASN5001S5001P1AT") (type "KiCad") (uri "${KIPRJMOD}/Libraries/ACASN5001S5001P1AT/ACASN5001S5001P1AT.kicad_sym") (options "") (descr ""))
+	(lib (name "AZ1117CH-3_3TRG1") (type "KiCad") (uri "${KIPRJMOD}/Libraries/AZ1117CH_3_3TRG1/AZ1117CH-3_3TRG1.kicad_sym") (options "") (descr ""))
+	(lib (name "TSV7722") (type "KiCad") (uri "${KIPRJMOD}/Libraries/TSV7722/TSV7722.kicad_sym") (options "") (descr ""))
+	(lib (name "Wurth-691210910002") (type "KiCad") (uri "${KIPRJMOD}/Libraries/Wurth-691210910002/Wurth-691210910002.kicad_sym") (options "") (descr ""))
+)

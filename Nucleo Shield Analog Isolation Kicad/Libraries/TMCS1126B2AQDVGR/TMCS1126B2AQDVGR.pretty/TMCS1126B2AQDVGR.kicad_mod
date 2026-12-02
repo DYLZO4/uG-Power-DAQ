@@ -1,0 +1,242 @@
+(footprint "TMCS1126B2AQDVGR"
+	(version 20260206)
+	(generator "pcbnew")
+	(generator_version "10.0")
+	(layer "F.Cu")
+	(descr "Hall-Effect Current Transducer")
+	(tags "TMCS1126BEBQDVGR")
+	(property "Reference" "REF**"
+		(at 0 -6.313 0)
+		(unlocked yes)
+		(layer "F.SilkS")
+		(uuid "882d676f-7297-4003-b8d8-67f93ad5795f")
+		(effects
+			(font
+				(size 1 1)
+				(thickness 0.15)
+			)
+		)
+	)
+	(property "Value" "TMCS1126B2AQDVGR"
+		(at 0 0 0)
+		(unlocked yes)
+		(layer "F.Fab")
+		(uuid "06f212e7-1655-4552-8462-50827d734ce5")
+		(effects
+			(font
+				(size 1 1)
+				(thickness 0.15)
+			)
+		)
+	)
+	(property "Datasheet" "https://www.ti.com/lit/gpn/tmcs1126"
+		(at 0 0 0)
+		(layer "F.Fab")
+		(hide yes)
+		(uuid "6307f156-e575-4ee5-81b5-1e71bb86ff6c")
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+		)
+	)
+	(property "Description" "Hall-Effect Current Transducer"
+		(at 0 0 0)
+		(layer "F.Fab")
+		(hide yes)
+		(uuid "c854ce74-0e7e-4495-b0ef-76bc1297d479")
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+		)
+	)
+	(attr smd)
+	(duplicate_pad_numbers_are_jumpers no)
+	(fp_line
+		(start -3.674999 -5.25)
+		(end 3.674999 -5.25)
+		(stroke
+			(width 0.15)
+			(type solid)
+		)
+		(layer "F.SilkS")
+		(uuid "89e1a82e-b643-41bb-828e-89cd9642dc92")
+	)
+	(fp_line
+		(start -3.674999 5.25)
+		(end -3.674999 -5.25)
+		(stroke
+			(width 0.15)
+			(type solid)
+		)
+		(layer "F.SilkS")
+		(uuid "9d44b7ea-98fc-4e42-b92d-cf3cf1921d8a")
+	)
+	(fp_line
+		(start -3.674999 5.25)
+		(end 3.674999 5.25)
+		(stroke
+			(width 0.15)
+			(type solid)
+		)
+		(layer "F.SilkS")
+		(uuid "388dc88c-8632-464e-8a3d-d342aa1e926e")
+	)
+	(fp_line
+		(start 3.674999 5.25)
+		(end 3.674999 -5.25)
+		(stroke
+			(width 0.15)
+			(type solid)
+		)
+		(layer "F.SilkS")
+		(uuid "360ef527-fa64-4086-917d-a8513522fb0d")
+	)
+	(fp_circle
+		(center -4.86 -5.25)
+		(end -4.78 -5.25)
+		(stroke
+			(width 0.25)
+			(type solid)
+		)
+		(fill no)
+		(layer "F.SilkS")
+		(uuid "f2a39221-88b8-4fd8-8405-357883113f3c")
+	)
+	(fp_circle
+		(center -2.775001 -4.299999)
+		(end -2.525001 -4.299999)
+		(stroke
+			(width 0.5)
+			(type solid)
+		)
+		(fill no)
+		(layer "F.SilkS")
+		(uuid "149c4cea-9b51-4c4e-8c55-9d9680d8d370")
+	)
+	(fp_line
+		(start -3.8 -5.25)
+		(end 3.8 -5.25)
+		(stroke
+			(width 0.15)
+			(type solid)
+		)
+		(layer "F.Fab")
+		(uuid "ae4ab44d-8e86-4ea9-812b-2ce92bffa8c6")
+	)
+	(fp_line
+		(start -3.8 5.25)
+		(end -3.8 -5.25)
+		(stroke
+			(width 0.15)
+			(type solid)
+		)
+		(layer "F.Fab")
+		(uuid "613f2417-6a61-4c6e-b0e8-1ab2bdebbab4")
+	)
+	(fp_line
+		(start -3.8 5.25)
+		(end 3.8 5.25)
+		(stroke
+			(width 0.15)
+			(type solid)
+		)
+		(layer "F.Fab")
+		(uuid "6642cf98-29f0-4c79-bb08-114c934b2df8")
+	)
+	(fp_line
+		(start 3.8 5.25)
+		(end 3.8 -5.25)
+		(stroke
+			(width 0.15)
+			(type solid)
+		)
+		(layer "F.Fab")
+		(uuid "4f064a6d-ecae-4e66-bbb4-b38b4065d8df")
+	)
+	(fp_text user "${REFERENCE}"
+		(at 0 0 0)
+		(unlocked yes)
+		(layer "F.Fab")
+		(uuid "a1d35fb4-5721-4c5b-bd01-2e7040775aab")
+		(effects
+			(font
+				(size 1 1)
+				(thickness 0.15)
+			)
+		)
+	)
+	(pad "1" smd rect
+		(at -4.874999 -2.54)
+		(size 1.649999 4.409998)
+		(layers "F.Cu" "F.Mask" "F.Paste")
+		(uuid "2f523f41-2f50-43fb-bc75-b637ae4d788e")
+	)
+	(pad "2" smd rect
+		(at -4.874999 2.54)
+		(size 1.649999 4.409998)
+		(layers "F.Cu" "F.Mask" "F.Paste")
+		(uuid "098176c8-57aa-43d9-845b-0f2c62da194e")
+	)
+	(pad "3" smd rect
+		(at 4.874999 4.445)
+		(size 1.649999 0.599999)
+		(layers "F.Cu" "F.Mask" "F.Paste")
+		(uuid "992fbc17-b7d8-44cf-bc9e-86f708856010")
+	)
+	(pad "4" smd rect
+		(at 4.874999 3.175)
+		(size 1.649999 0.599999)
+		(layers "F.Cu" "F.Mask" "F.Paste")
+		(uuid "86e6d1fe-d1dc-4131-bb9c-2531c7aded8e")
+	)
+	(pad "5" smd rect
+		(at 4.874999 1.905)
+		(size 1.649999 0.599999)
+		(layers "F.Cu" "F.Mask" "F.Paste")
+		(uuid "0fa82aa1-7bd1-44b1-839a-1be255af633e")
+	)
+	(pad "6" smd rect
+		(at 4.874999 0.635)
+		(size 1.649999 0.599999)
+		(layers "F.Cu" "F.Mask" "F.Paste")
+		(uuid "2e6460a7-0e71-4aec-996b-c870f540cf2f")
+	)
+	(pad "7" smd rect
+		(at 4.874999 -0.635)
+		(size 1.649999 0.599999)
+		(layers "F.Cu" "F.Mask" "F.Paste")
+		(uuid "c56c5871-09f7-4f6d-b594-3d062fc6cd76")
+	)
+	(pad "8" smd rect
+		(at 4.874999 -1.905)
+		(size 1.649999 0.599999)
+		(layers "F.Cu" "F.Mask" "F.Paste")
+		(uuid "5beb8be2-ac35-457f-84f3-653eb9e81ebe")
+	)
+	(pad "9" smd rect
+		(at 4.874999 -3.175)
+		(size 1.649999 0.599999)
+		(layers "F.Cu" "F.Mask" "F.Paste")
+		(uuid "8ee1627c-7ffa-4c57-919c-ed0554f08234")
+	)
+	(pad "10" smd rect
+		(at 4.874999 -4.445)
+		(size 1.649999 0.599999)
+		(layers "F.Cu" "F.Mask" "F.Paste")
+		(uuid "629eb050-fde2-4aeb-9f1b-934badf3fbd4")
+	)
+	(embedded_fonts no)
+	(model "${KIPRJMOD}/Libraries/TMCS1126B2AQDVGR/TMCS1126B2AQDVGR.pretty/TMCS1126B2AQDVGR.stp"
+		(offset
+			(xyz 0 0 0)
+		)
+		(scale
+			(xyz 1 1 1)
+		)
+		(rotate
+			(xyz 0 0 0)
+		)
+	)
+)

@@ -1,0 +1,175 @@
+(footprint "Symbol_HighVoltage_Triangle_17x15mm"
+	(version 20260206)
+	(generator "pcbnew")
+	(generator_version "10.0")
+	(layer "F.Cu")
+	(descr "High voltage symbol, in triangle, 17x15mm, copper layer")
+	(tags "warning graphic")
+	(property "Reference" "REF**"
+		(at 0 -8.5 0)
+		(layer "F.SilkS")
+		(hide yes)
+		(uuid "a60549b3-88d6-48d6-89a8-e8b04e47b5c4")
+		(effects
+			(font
+				(size 1 1)
+				(thickness 0.15)
+			)
+		)
+	)
+	(property "Value" "Symbol_HighVoltage_Triangle_17x15mm"
+		(at -1.27 8.5 0)
+		(layer "F.Fab")
+		(hide yes)
+		(uuid "c627009f-be6f-4a97-9f64-1120f5a9f03d")
+		(effects
+			(font
+				(size 1 1)
+				(thickness 0.15)
+			)
+		)
+	)
+	(property "Datasheet" ""
+		(at 0 0 0)
+		(unlocked yes)
+		(layer "F.Fab")
+		(hide yes)
+		(uuid "cd678ad5-586a-4a13-a8a0-ad7fc428d7e8")
+		(effects
+			(font
+				(size 1.27 1.27)
+				(thickness 0.15)
+			)
+		)
+	)
+	(property "Description" ""
+		(at 0 0 0)
+		(unlocked yes)
+		(layer "F.Fab")
+		(hide yes)
+		(uuid "29ca484f-1609-4a45-94de-7b9d5bf6def5")
+		(effects
+			(font
+				(size 1.27 1.27)
+				(thickness 0.15)
+			)
+		)
+	)
+	(attr exclude_from_pos_files exclude_from_bom allow_missing_courtyard)
+	(duplicate_pad_numbers_are_jumpers no)
+	(fp_line
+		(start -8 6.93)
+		(end 0 -6.93)
+		(stroke
+			(width 0.8)
+			(type solid)
+		)
+		(layer "F.SilkS")
+		(uuid "a0f8c678-eb0a-4e05-a3ea-7a45123ca2c6")
+	)
+	(fp_line
+		(start -7.126839 6.694632)
+		(end -7.393161 6.285368)
+		(stroke
+			(width 0.2)
+			(type solid)
+		)
+		(layer "F.SilkS")
+		(uuid "dd8464b7-b049-47ad-8c05-b4244dc5f14b")
+	)
+	(fp_line
+		(start -0.91 0.16)
+		(end -0.63 0.47)
+		(stroke
+			(width 0.2)
+			(type solid)
+		)
+		(layer "F.SilkS")
+		(uuid "1313a5b6-f0f0-44c7-ab44-efa82eaec91d")
+	)
+	(fp_line
+		(start -0.64 4.05)
+		(end 0.48 4.27)
+		(stroke
+			(width 0.2)
+			(type solid)
+		)
+		(layer "F.SilkS")
+		(uuid "8703dca1-1d87-4900-a820-eb952cc50d4a")
+	)
+	(fp_line
+		(start -0.63 0.47)
+		(end -0.1 0.66)
+		(stroke
+			(width 0.2)
+			(type solid)
+		)
+		(layer "F.SilkS")
+		(uuid "5c8da86c-0ed5-4ca4-a388-dbea58db9426")
+	)
+	(fp_line
+		(start -0.26 -6.06)
+		(end 0.26 -6.06)
+		(stroke
+			(width 0.2)
+			(type solid)
+		)
+		(layer "F.SilkS")
+		(uuid "51ddb333-62fa-40dc-bcb7-42b417640625")
+	)
+	(fp_line
+		(start -0.1 0.66)
+		(end 0.24 0.93)
+		(stroke
+			(width 0.2)
+			(type solid)
+		)
+		(layer "F.SilkS")
+		(uuid "ca075e6e-4812-4445-8c0b-1e8798201077")
+	)
+	(fp_line
+		(start 7.106839 6.674632)
+		(end 7.373161 6.265368)
+		(stroke
+			(width 0.2)
+			(type solid)
+		)
+		(layer "F.SilkS")
+		(uuid "077fe317-64f0-44d6-88e9-ee1ede6092eb")
+	)
+	(fp_line
+		(start 8 6.93)
+		(end -8 6.93)
+		(stroke
+			(width 0.8)
+			(type solid)
+		)
+		(layer "F.SilkS")
+		(uuid "51fd4c5c-633f-4d34-918c-a5c7eb51d0e8")
+	)
+	(fp_line
+		(start 8 6.93)
+		(end 0 -6.93)
+		(stroke
+			(width 0.8)
+			(type solid)
+		)
+		(layer "F.SilkS")
+		(uuid "a6b13d0b-2b6f-414a-b89f-e7ab42fabd2b")
+	)
+	(fp_poly
+		(pts
+			(xy -1 0.6) (xy 1.54 -0.76525) (xy 0.11125 4.441749) (xy 0.8415 3.99725) (xy -0.460251 5.933999)
+			(xy -0.9365 3.648) (xy -0.4285 4.3465) (xy 0.17475 0.568249) (xy -2.27 1.87) (xy -0.682501 -3.74975)
+			(xy 0.873249 -3.74975)
+		)
+		(stroke
+			(width 0.2)
+			(type solid)
+		)
+		(fill yes)
+		(layer "F.SilkS")
+		(uuid "46ebb1ff-b70d-44f2-8d0f-a24d71b2ddde")
+	)
+	(embedded_fonts no)
+)
