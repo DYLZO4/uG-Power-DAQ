@@ -1,3 +1,11 @@
+/**
+ * @file mqtt_task.c
+ * @brief MQTT publisher task; see mqtt_task.h.
+ *
+ * Sole consumer of the DAQ ready queue (~470 packets/s). Every JSON_INTERVAL_MS it publishes one
+ * 50 Hz cycle per channel as burst JSON for the historian; every packet is released straight
+ * away so the DAQ never runs out of slots.
+ */
 #include "mqtt_task.h"
 #include "daq_task.h"
 #include "main.h"
@@ -17,12 +25,14 @@
 #include <stddef.h>
 #include <string.h>
 
-/* Sole consumer of the DAQ ready queue (~470 packets/s). Every JSON_INTERVAL_MS it publishes one
- * 50 Hz cycle per channel as burst JSON for the historian; every packet is released straight
- * away so the DAQ never runs out of slots. */
-
-/* PTP (Power Profile) time is TAI; ts is published as Unix-epoch UTC, using the master's
- * announced TAI - UTC offset, or PTP_DEFAULT_UTC_OFFSET_S until it has announced one */
+/**
+ * @brief TAI - UTC offset to subtract from PTP time, in ns.
+ *
+ * PTP (Power Profile) time is TAI; ts is published as Unix-epoch UTC, using the master's
+ * announced TAI - UTC offset, or PTP_DEFAULT_UTC_OFFSET_S until it has announced one.
+ *
+ * @return The offset in ns.
+ */
 static int64_t utc_offset_ns(void)
 {
     int16_t offset_s = PTP_DEFAULT_UTC_OFFSET_S;
@@ -30,17 +40,21 @@ static int64_t utc_offset_ns(void)
     return (int64_t)offset_s * 1000000000LL;
 }
 
-/* One 50 Hz cycle at ~1 kHz: every Nth frame, N = round(SAMPLE_PERIOD_NS / frame period), so
- * dt_ns is the real spacing (998424 ns at 30048 frames/s), not exactly 1 ms */
-#define JSON_INTERVAL_MS   5000U
-#define SAMPLE_PERIOD_NS   1000000ULL
-#define SAMPLES_PER_MSG    20U
-#define JSON_CHANNELS      6U        /* VA..VC, IA..IC: the first six DAQ columns */
+/** @name JSON waveform bursts
+ *  One 50 Hz cycle at ~1 kHz: every Nth frame, N = round(SAMPLE_PERIOD_NS / frame period), so
+ *  dt_ns is the real spacing (998424 ns at 30048 frames/s), not exactly 1 ms.
+ *  @{ */
+#define JSON_INTERVAL_MS   5000U       /**< Time between bursts */
+#define SAMPLE_PERIOD_NS   1000000ULL  /**< Target sample spacing within a burst */
+#define SAMPLES_PER_MSG    20U         /**< Samples per burst: one 50 Hz cycle */
+#define JSON_CHANNELS      6U          /**< VA..VC, IA..IC: the first six DAQ columns */
+/** @} */
 
-#define MQTT_CONNECT_BACKOFF_MS   1000U
-#define MQTT_CONNECT_DEADLINE_MS  10000U
+#define MQTT_CONNECT_BACKOFF_MS   1000U    /**< Minimum time between connect attempts */
+#define MQTT_CONNECT_DEADLINE_MS  10000U   /**< Give up on a connect attempt after this long */
 
 #ifndef MQTT_PUBLISH_DAQ2
+/** @brief Publish every raw DAQ packet on TOPIC_DAQ2. Set from CMake. */
 #define MQTT_PUBLISH_DAQ2  1
 #endif
 #if MQTT_PUBLISH_DAQ2
@@ -48,7 +62,7 @@ _Static_assert(sizeof(daq_packet_t) + sizeof(TOPIC_DAQ2) + 16 < MQTT_OUTPUT_RING
                "MQTT output ring must fit a maximum DAQ2 packet and topic");
 #endif
 
-/* Topic order matches DAQ columns 0..5 */
+/** @brief JSON topics; order matches DAQ columns 0..5. */
 static const char *const json_topics[JSON_CHANNELS] = {
     TOPIC_VOLTAGE_A, TOPIC_VOLTAGE_B, TOPIC_VOLTAGE_C,
     TOPIC_CURRENT_A, TOPIC_CURRENT_B, TOPIC_CURRENT_C,
@@ -56,31 +70,41 @@ static const char *const json_topics[JSON_CHANNELS] = {
 
 mqtt_stats_t g_mqtt_stats;
 
-static mqtt_client_t *client;
-static bool connecting;
-static TickType_t attempt_tick;
+static mqtt_client_t *client;       /**< lwIP MQTT client, created on first use */
+static bool connecting;             /**< A connect attempt is in flight */
+static TickType_t attempt_tick;     /**< When the last connect attempt started */
 
-/* One cycle, collected across consecutive packets */
+/** @brief One cycle, collected across consecutive packets. */
 typedef struct {
-    bool active;
-    uint64_t next_index;         /* DAQ frame index of the next sample to take */
-    uint32_t step_frames;
-    uint32_t count;
-    uint32_t epoch;              /* PTP epoch of ts_tai_ns */
-    uint64_t ts_tai_ns;          /* first sample, column 0 */
-    uint32_t dt_ns;
-    uint32_t offset_ns[JSON_CHANNELS];
-    bool synced;
-    float v[JSON_CHANNELS][SAMPLES_PER_MSG];
+    bool active;                 /**< Collection in progress */
+    uint64_t next_index;         /**< DAQ frame index of the next sample to take */
+    uint32_t step_frames;        /**< Frames between samples taken */
+    uint32_t count;              /**< Samples collected so far */
+    uint32_t epoch;              /**< PTP epoch of ts_tai_ns */
+    uint64_t ts_tai_ns;          /**< First sample, column 0 */
+    uint32_t dt_ns;              /**< Real spacing between samples taken */
+    uint32_t offset_ns[JSON_CHANNELS];  /**< Per-channel sampling offset from column 0 */
+    bool synced;                 /**< DAQ_FLAG_PTP_LOCKED was set on the first packet */
+    float v[JSON_CHANNELS][SAMPLES_PER_MSG];  /**< Collected values, per channel */
 } json_cycle_t;
 
-static json_cycle_t cycle;
-static uint32_t ptp_status_seq;   /* last servo update published */
-static uint32_t firmware_connection;   /* g_mqtt_stats.connections when the version was last published */
+static json_cycle_t cycle;             /**< The cycle being collected */
+static uint32_t ptp_status_seq;        /**< Last servo update published */
+static uint32_t firmware_connection;   /**< g_mqtt_stats.connections when the version was last published */
 
 /* --- Payload building --- */
 
-/* newlib-nano printf has no %llu or %f, so numbers are printed as 32-bit integer parts */
+/**
+ * @brief Appends @p value with two decimals at buf[pos].
+ *
+ * newlib-nano printf has no %llu or %f, so numbers are printed as 32-bit integer parts.
+ *
+ * @param buf     Output buffer.
+ * @param buf_len Size of @p buf.
+ * @param pos     Write position.
+ * @param value   Value to print, rounded to 0.01.
+ * @return snprintf()'s result: characters that would have been written, or 0 if @p pos is past the end.
+ */
 static int append_fixed2(char *buf, size_t buf_len, size_t pos, float value)
 {
     if (pos >= buf_len) {
@@ -92,6 +116,17 @@ static int append_fixed2(char *buf, size_t buf_len, size_t pos, float value)
                     (x100 < 0) ? "-" : "", abs_x100 / 100UL, abs_x100 % 100UL);
 }
 
+/**
+ * @brief Builds one channel's burst as {"ts":...,"sync":0|1,"dt_ns":...,"v":[...]}.
+ * @param buf     Output buffer.
+ * @param buf_len Size of @p buf.
+ * @param ts_ns   Unix-epoch UTC time of the first value, ns.
+ * @param synced  PTP was locked when the samples were taken.
+ * @param dt_ns   Spacing between values.
+ * @param values  Values to publish.
+ * @param count   Number of values.
+ * @return Payload length, or -1 if it didn't fit.
+ */
 static int build_waveform_payload(char *buf, size_t buf_len, uint64_t ts_ns, bool synced,
                                   uint32_t dt_ns, const float *values, uint32_t count)
 {
@@ -120,6 +155,11 @@ static int build_waveform_payload(char *buf, size_t buf_len, uint64_t ts_ns, boo
 
 /* --- MQTT callbacks (run in the TCPIP thread: don't take LOCK_TCPIP_CORE) --- */
 
+/**
+ * @brief Publish-complete callback: counts failures.
+ * @param arg    Unused.
+ * @param result Publish result.
+ */
 static void mqtt_pub_request_cb(void *arg, err_t result)
 {
     (void)arg;
@@ -128,6 +168,16 @@ static void mqtt_pub_request_cb(void *arg, err_t result)
     }
 }
 
+/**
+ * @brief Connection status callback.
+ *
+ * On accept, counts the connection and clears the retained legacy heartbeat; otherwise counts a
+ * connect failure.
+ *
+ * @param c      The client.
+ * @param arg    Unused.
+ * @param status Connection result.
+ */
 static void mqtt_connection_cb(mqtt_client_t *c, void *arg, mqtt_connection_status_t status)
 {
     (void)arg;
@@ -146,8 +196,18 @@ static void mqtt_connection_cb(mqtt_client_t *c, void *arg, mqtt_connection_stat
     }
 }
 
-/* Appends a signed 64-bit integer. newlib-nano printf has no %lld, and offsets before the first
- * clock step can be ~1e18 ns. */
+/**
+ * @brief Appends a signed 64-bit integer at buf[pos].
+ *
+ * newlib-nano printf has no %lld, and offsets before the first clock step can be ~1e18 ns.
+ *
+ * @param buf     Output buffer.
+ * @param buf_len Size of @p buf.
+ * @param pos     Write position.
+ * @param value   Value to print.
+ * @return Number of characters; if they don't fit nothing is written, and the caller detects
+ *         truncation from pos.
+ */
 static int append_i64(char *buf, size_t buf_len, size_t pos, int64_t value)
 {
     char digits[21];
@@ -170,7 +230,7 @@ static int append_i64(char *buf, size_t buf_len, size_t pos, int64_t value)
     return (int)n;
 }
 
-/* Publishes the servo's latest update once, as JSON on TOPIC_PTP_STATUS */
+/** @brief Publishes the servo's latest update once, as JSON on TOPIC_PTP_STATUS. */
 static void ptp_status_publish(void)
 {
     ptp_servo_status_t s;
@@ -220,9 +280,13 @@ static void ptp_status_publish(void)
     }
 }
 
-/* Publishes the firmware version once per connection, retained, so any subscriber can see what
- * each node runs. Waits for the servo's first clock step so ts is real time; Telegraf stores it
- * as a string field (json_string_fields in the historian's telegraf.conf). */
+/**
+ * @brief Publishes the firmware version once per connection, retained, on TOPIC_FIRMWARE.
+ *
+ * Lets any subscriber see what each node runs. Waits for the servo's first clock step so ts is
+ * real time; Telegraf stores it as a string field (json_string_fields in the historian's
+ * telegraf.conf).
+ */
 static void firmware_publish(void)
 {
     uint32_t connection = g_mqtt_stats.connections;
@@ -257,8 +321,16 @@ static void firmware_publish(void)
 
 /* --- Connection management --- */
 
-/* Connects (at most once a second, 10 s deadline), reconnects after broker loss, and drops the
- * session if the link goes down. Returns whether the client is connected now. */
+/**
+ * @brief Keeps the broker connection up.
+ *
+ * Connects (at most once a second, 10 s deadline), reconnects after broker loss, and drops the
+ * session if the link goes down.
+ *
+ * @param ci     Client info for the connect.
+ * @param broker Broker address.
+ * @return Whether the client is connected now.
+ */
 static bool mqtt_service_connection(const struct mqtt_connect_client_info_t *ci, const ip_addr_t *broker)
 {
     TickType_t now = xTaskGetTickCount();
@@ -294,6 +366,7 @@ static bool mqtt_service_connection(const struct mqtt_connect_client_info_t *ci,
 
 /* --- JSON cycle collection --- */
 
+/** @brief Publishes the collected cycle: one JSON burst per channel, timestamped in UTC. */
 static void json_publish_cycle(void)
 {
     /* PTP time before lock counts from boot (< 37 s), so clamp rather than wrap */
@@ -322,7 +395,13 @@ static void json_publish_cycle(void)
     }
 }
 
-/* A cycle starts on a packet with a valid timestamp and restarts on a frame gap or PTP step */
+/**
+ * @brief Takes this packet's samples for the cycle being collected.
+ *
+ * A cycle starts on a packet with a valid timestamp and restarts on a frame gap or PTP step.
+ *
+ * @param p DAQ packet.
+ */
 static void json_collect(const daq_packet_t *p)
 {
     uint64_t first = p->first_output_index;
@@ -364,11 +443,6 @@ static void json_collect(const daq_packet_t *p)
 
 /* --- Task --- */
 
-/**
-  * @brief Function implementing the MQTTTask thread.
-  * @param pvParameters: A pointer to the parameters passed to the task.
-  * @retval None
-  */
 void mqtt_task_run(void *pvParameters)
 {
     (void) pvParameters;

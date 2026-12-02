@@ -1,3 +1,7 @@
+/**
+ * @file ptp_protocol.c
+ * @brief PTPv2 wire-format helpers; see ptp_protocol.h.
+ */
 #include "ptp_protocol.h"
 #include <string.h>
 #include <stdio.h>

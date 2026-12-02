@@ -1,30 +1,41 @@
-// eth_ptp.c
+/**
+ * @file eth_ptp.c
+ * @brief ETH1 MAC IEEE 1588 system-time driver; see eth_ptp.h.
+ */
 #include "eth_ptp.h"
 #include "stm32_hal.h"
 #include "stdio.h"
 #include "FreeRTOS.h"
 #include "task.h"
 
-/* Added per addend overflow, which the addend sets to 50 MHz: the PTP clock must be >= 50 MHz */
+/** @brief Added per addend overflow, which the addend sets to 50 MHz: the PTP clock must be >= 50 MHz. */
 #define PTP_SSINC_NS    20u
 
-/* Updates take a few PTP clock cycles; this many polls only runs out if the hardware is stuck */
+/** @brief Updates take a few PTP clock cycles; this many polls only runs out if the hardware is stuck. */
 #define PTP_UPDATE_MAX_POLLS 100000u
 
-/* PPS output: 1 Hz, 100 ms high. Interval and width are counted in PTP clock ticks (SSINC),
- * so the pulses follow the disciplined clock. */
-#define PTP_PPS_WIDTH_NS          100000000u
-#define PTP_PPS_CMD_START_TRAIN   0x2u
-#define PTP_PPS_CMD_STOP_NOW      0x5u
-#define PTP_PPS_TRGTMOD_PPS_ONLY  0x3u   /* target time drives PPS only, no interrupt */
+/** @name PPS output
+ *  1 Hz, 100 ms high. Interval and width are counted in PTP clock ticks (SSINC), so the pulses
+ *  follow the disciplined clock.
+ *  @{ */
+#define PTP_PPS_WIDTH_NS          100000000u   /**< High time */
+#define PTP_PPS_CMD_START_TRAIN   0x2u         /**< PPSCMD: start pulse train at the target time */
+#define PTP_PPS_CMD_STOP_NOW      0x5u         /**< PPSCMD: stop pulse train immediately */
+#define PTP_PPS_TRGTMOD_PPS_ONLY  0x3u         /**< Target time drives PPS only, no interrupt */
+/** @} */
 
-#define PTP_MCAST_MACA1LR   0x00191B01u   /* bytes 0-3: 01:1B:19:00 */
-#define PTP_MCAST_MACA1HR   0x00000000u   /* bytes 4-5: 00:00 */
+/** @name MAC address filters
+ *  Perfect-filter entries for the PTP multicast addresses.
+ *  @{ */
+#define PTP_MCAST_MACA1LR   0x00191B01u   /**< General multicast, bytes 0-3: 01:1B:19:00 */
+#define PTP_MCAST_MACA1HR   0x00000000u   /**< General multicast, bytes 4-5: 00:00 */
 
 /* Peer-delay multicast (01:80:C2:00:00:0E), Pdelay messages only */
-#define PTP_MCAST_MACA2LR   0x00C28001u   /* bytes 0-3: 01:80:C2:00 */
-#define PTP_MCAST_MACA2HR   0x00000E00u   /* bytes 4-5: 00:0E */
+#define PTP_MCAST_MACA2LR   0x00C28001u   /**< Peer-delay multicast, bytes 0-3: 01:80:C2:00 */
+#define PTP_MCAST_MACA2HR   0x00000E00u   /**< Peer-delay multicast, bytes 4-5: 00:0E */
+/** @} */
 
+/** @brief Addend for the nominal rate, computed by ptp_core_init(); 0 if the clock was rejected. */
 static uint32_t ptp_nominal_addend;
 uint32_t g_ptp_update_timeouts;
 
@@ -32,14 +43,18 @@ uint32_t g_ptp_update_timeouts;
  * since the last rate/phase change, so each change records the TIM2 count it took effect at.
  * ptp_changing spans each register update so a preempting reader gets "invalid" rather than the
  * old addend paired with the new time. */
-static volatile bool ptp_clock_ready;
-static volatile bool ptp_changing;
-static uint32_t ptp_current_addend;
-static uint32_t ptp_epoch;               /* +1 per init/step: sample timestamps don't span one */
-static uint32_t ptp_changed_timer_tick;  /* TIM2->CNT when the last change completed */
-static TickType_t ptp_changed_rtos_tick; /* same instant in RTOS ticks, to tell old markers from TIM2 wraps */
+static volatile bool ptp_clock_ready;    /**< ptp_core_init() latched the initial time */
+static volatile bool ptp_changing;       /**< A rate/phase update is in progress (or failed) */
+static uint32_t ptp_current_addend;      /**< Addend in effect now */
+static uint32_t ptp_epoch;               /**< +1 per init/step: sample timestamps don't span one */
+static uint32_t ptp_changed_timer_tick;  /**< TIM2->CNT when the last change completed */
+static TickType_t ptp_changed_rtos_tick; /**< Same instant in RTOS ticks, to tell old markers from TIM2 wraps */
 
-/* Call with ptp_changing set; clears it */
+/**
+ * @brief Records a completed rate/phase change for ptp_clock_snapshot(). Call with ptp_changing set; clears it.
+ * @param stepped True if the time was stepped, which starts a new epoch.
+ * @param addend  Addend now in effect.
+ */
 static void ptp_change_done(bool stepped, uint32_t addend)
 {
   taskENTER_CRITICAL();
@@ -54,7 +69,12 @@ static void ptp_change_done(bool stepped, uint32_t addend)
   taskEXIT_CRITICAL();
 }
 
-/* Waits for the self-clearing bit(s) in mask; false (and counted) if they never clear */
+/**
+ * @brief Waits for the self-clearing bit(s) in @p mask, up to PTP_UPDATE_MAX_POLLS polls.
+ * @param reg  Register to poll.
+ * @param mask Bits that must all read 0.
+ * @return False (and counted in g_ptp_update_timeouts) if they never clear.
+ */
 static bool ptp_wait_clear(volatile uint32_t *reg, uint32_t mask)
 {
   for (uint32_t i = 0; i < PTP_UPDATE_MAX_POLLS; i++)
@@ -68,8 +88,12 @@ static bool ptp_wait_clear(volatile uint32_t *reg, uint32_t mask)
   return false;
 }
 
-/* PB5 = ETH1_PPS_OUT (AF10). Until ptp_pps_start() the PPS block is in its reset fixed mode:
- * a one-tick pulse each second of the unsynchronised clock. */
+/**
+ * @brief Configures PB5 as ETH1_PPS_OUT (AF10).
+ *
+ * Until ptp_pps_start() the PPS block is in its reset fixed mode: a one-tick pulse each second of
+ * the unsynchronised clock.
+ */
 static void ptp_pps_init_pin(void)
 {
     hal_gpio_config_t gpio_config;

@@ -1,3 +1,10 @@
+/**
+ * @file ptp_slave.c
+ * @brief PTP slave state machines for Sync, E2E delay and peer delay; see ptp_slave.h.
+ *
+ * Handlers run from the Ethernet driver's RX/TX paths and the timer task; all state in
+ * g_ptp_slave is guarded by g_ptp_slave.lock, except announce_word.
+ */
 #include "ptp_slave.h"
 #include "eth_interface_freertos.h"   /* for lwip_eth_interface_low_level_output */
 #include "lwip/pbuf.h"
@@ -58,7 +65,10 @@ void ptp_slave_init(struct netif *p_netif)
                                                         ptp_pdelay_resp_timeout_cb);
 }
 
-/* Caller must hold g_ptp_slave.lock */
+/**
+ * @brief Abandons the E2E delay cycle in progress and returns to idle. Caller must hold g_ptp_slave.lock.
+ * @param reason Logged with the abandoned sequence ID.
+ */
 static void ptp_slave_abandon_cycle(const char *reason)
 {
   xTimerStop(g_ptp_slave.delay_resp_timeout_timer, 0);
@@ -67,6 +77,10 @@ static void ptp_slave_abandon_cycle(const char *reason)
   g_ptp_slave.state = PTP_SLAVE_IDLE;
 }
 
+/**
+ * @brief Delay_Resp timeout: abandons the cycle if still waiting.
+ * @param xTimer Unused.
+ */
 static void ptp_delay_resp_timeout_cb(TimerHandle_t xTimer)
 {
   (void)xTimer;
@@ -207,7 +221,12 @@ bool ptp_slave_utc_offset(int16_t *offset_s)
   return true;
 }
 
-/* Combines the Sync's t1/t2 with the latest peer path delay. Caller must hold g_ptp_slave.lock. */
+/**
+ * @brief Computes the P2P offset and feeds the servo, then returns to idle.
+ *
+ * Combines the Sync's t1/t2 and correctionField with the latest peer path delay; skipped if no
+ * path delay has been measured yet. Caller must hold g_ptp_slave.lock.
+ */
 static void ptp_slave_p2p_try_offset(void)
 {
   if (g_ptp_slave.mean_path_delay_valid)
@@ -228,6 +247,10 @@ static void ptp_slave_p2p_try_offset(void)
   g_ptp_slave.state = PTP_SLAVE_IDLE;
 }
 
+/**
+ * @brief Delay_Req timer: asks the Ethernet task to send the Delay_Req.
+ * @param xTimer Unused.
+ */
 static void ptp_delay_req_timer_cb(TimerHandle_t xTimer)
 {
   (void)xTimer;
@@ -384,7 +407,10 @@ void ptp_slave_handle_delay_resp(const ptp_header_t *hdr, const ptp_timestamp_t 
 
 /* --- Peer delay (P2P) --- */
 
-/* Caller must hold g_ptp_slave.lock */
+/**
+ * @brief Abandons the peer delay cycle in progress and returns to idle. Caller must hold g_ptp_slave.lock.
+ * @param reason Logged with the abandoned sequence ID.
+ */
 static void ptp_slave_abandon_pdelay_cycle(const char *reason)
 {
   xTimerStop(g_ptp_slave.pdelay_resp_timeout_timer, 0);
@@ -393,6 +419,10 @@ static void ptp_slave_abandon_pdelay_cycle(const char *reason)
   g_ptp_slave.pdelay_state = PTP_PDELAY_IDLE;
 }
 
+/**
+ * @brief Pdelay response timeout: abandons the cycle if still waiting.
+ * @param xTimer Unused.
+ */
 static void ptp_pdelay_resp_timeout_cb(TimerHandle_t xTimer)
 {
   (void)xTimer;
@@ -408,7 +438,11 @@ static void ptp_pdelay_resp_timeout_cb(TimerHandle_t xTimer)
   xSemaphoreGive(g_ptp_slave.lock);
 }
 
-/* Computes mean_path_delay_ns from pdelay_t1..t4. Caller must hold g_ptp_slave.lock. */
+/**
+ * @brief Computes mean_path_delay_ns from pdelay_t1..t4 and the correction, then returns to idle.
+ *
+ * Dropped if t1 was never captured. Caller must hold g_ptp_slave.lock.
+ */
 static void ptp_slave_pdelay_finalize(void)
 {
   xTimerStop(g_ptp_slave.pdelay_resp_timeout_timer, 0);
@@ -435,6 +469,10 @@ static void ptp_slave_pdelay_finalize(void)
   g_ptp_slave.pdelay_state = PTP_PDELAY_IDLE;
 }
 
+/**
+ * @brief Pdelay_Req timer: asks the Ethernet task to send the next Pdelay_Req.
+ * @param xTimer Unused.
+ */
 static void ptp_pdelay_req_timer_cb(TimerHandle_t xTimer)
 {
   (void)xTimer;

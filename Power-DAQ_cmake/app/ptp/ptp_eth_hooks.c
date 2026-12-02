@@ -1,3 +1,7 @@
+/**
+ * @file ptp_eth_hooks.c
+ * @brief Parses PTP frames from the Ethernet driver and hands them to the slave; see ptp_eth_hooks.h.
+ */
 #include "ptp_eth_hooks.h"
 #include "ptp_protocol.h"
 #include "ptp_slave.h"
