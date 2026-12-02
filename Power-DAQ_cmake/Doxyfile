@@ -1,0 +1,77 @@
+# Doxygen configuration for the uG-Power-DAQ application code (app/).
+# Run from this directory:  doxygen Doxyfile
+# Output: docs/html/index.html (not committed; see .gitignore)
+#
+# Only settings that differ from Doxygen's defaults are listed. `doxygen -x Doxyfile` shows them;
+# `doxygen -g full.Doxyfile` writes a template describing every option.
+
+#---------------------------------------------------------------------------
+# Project
+#---------------------------------------------------------------------------
+PROJECT_NAME           = "uG-Power-DAQ"
+PROJECT_BRIEF          = "PTP-synchronised power DAQ node firmware (STM32C5)"
+OUTPUT_DIRECTORY       = docs
+OPTIMIZE_OUTPUT_FOR_C  = YES
+# Show file paths relative to this directory, e.g. app/ptp/ptp_slave.h
+FULL_PATH_NAMES        = YES
+STRIP_FROM_PATH        = .
+JAVADOC_AUTOBRIEF      = NO
+TAB_SIZE               = 4
+
+#---------------------------------------------------------------------------
+# Input
+#---------------------------------------------------------------------------
+INPUT                  = app
+RECURSIVE              = YES
+FILE_PATTERNS          = *.c *.h
+INPUT_ENCODING         = UTF-8
+
+#---------------------------------------------------------------------------
+# What to extract
+#---------------------------------------------------------------------------
+# Static helpers, file-scope variables and local macros in the .c files are documented
+EXTRACT_STATIC         = YES
+EXTRACT_ALL            = NO
+SOURCE_BROWSER         = YES
+REFERENCED_BY_RELATION = YES
+REFERENCES_RELATION    = YES
+
+#---------------------------------------------------------------------------
+# Preprocessor
+#---------------------------------------------------------------------------
+ENABLE_PREPROCESSING   = YES
+# Expand only the PREDEFINED macros below, not the project's own
+MACRO_EXPANSION        = YES
+EXPAND_ONLY_PREDEF     = YES
+SEARCH_INCLUDES        = YES
+INCLUDE_PATH           = app app/daq app/mqtt app/ptp
+# The project's build sets these from CMake. Defining them here selects a valid shield,
+# so Doxygen doesn't stop at node_config.h's #error placeholders.
+# __attribute__ is hidden so aligned/packed declarations parse as plain variables.
+PREDEFINED             = NODE_SHIELD_VERSION=1 \
+                         MQTT_PUBLISH_DAQ2=1 \
+                         "__attribute__(x)="
+
+#---------------------------------------------------------------------------
+# Warnings
+#---------------------------------------------------------------------------
+QUIET                  = YES
+WARNINGS               = YES
+WARN_IF_UNDOCUMENTED   = YES
+WARN_IF_DOC_ERROR      = YES
+WARN_NO_PARAMDOC       = YES
+WARN_LOGFILE           = docs/doxygen-warnings.log
+
+#---------------------------------------------------------------------------
+# Output
+#---------------------------------------------------------------------------
+GENERATE_HTML          = YES
+HTML_OUTPUT            = html
+GENERATE_TREEVIEW      = YES
+SEARCHENGINE           = YES
+GENERATE_LATEX         = NO
+
+# Call/include graphs need Graphviz (`dot`); set to NO if it isn't installed
+HAVE_DOT               = YES
+CALL_GRAPH             = NO
+CALLER_GRAPH           = NO

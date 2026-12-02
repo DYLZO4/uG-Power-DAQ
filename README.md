@@ -38,6 +38,7 @@ acquisition pipeline and the publishing pipeline are written for this project an
   - [RTOS configuration and fault handling](#rtos-configuration-and-fault-handling)
 - [Wire formats](#wire-formats)
 - [UART diagnostics](#uart-diagnostics)
+- [API documentation](#api-documentation)
 - [Regenerating code with STM32CubeMX2](#regenerating-code-with-stm32cubemx2)
 - [Repository layout](#repository-layout)
 - [Known limitations](#known-limitations)
@@ -110,7 +111,9 @@ otherwise (see `DAQ_TIMER_HZ`).
   - [STM32CubeMX2](https://www.st.com/en/development-tools/stm32cubemx2.html), only to change the
     peripheral configuration (`Power-DAQ.ioc2`);
   - VS Code with the STM32Cube extension, for debugging;
-  - `mosquitto-clients`, to watch the MQTT output.
+  - `mosquitto-clients`, to watch the MQTT output;
+  - [Doxygen](https://www.doxygen.nl/) 1.9 or later and Graphviz, to build the
+    [API documentation](#api-documentation).
 
 ## Quick start
 
@@ -262,6 +265,9 @@ Work through these checks after flashing:
 Everything under `Power-DAQ_cmake/app/` is project code. The STM32CubeMX2-generated code was
 changed in a few places, each marked `local edit` and listed under
 [Regenerating code](#regenerating-code-with-stm32cubemx2).
+
+This section gives the design. Per-function details (parameters, return values, locking rules,
+struct fields) are in Doxygen comments in the source; see [API documentation](#api-documentation).
 
 ### Boot sequence and tasks
 
@@ -629,6 +635,59 @@ SYS ETH full=0 txerr=0 rxdrop=0 lin=... readymax=... heapmin=... daqstack=... pt
 | `full`, `txerr`, `rxdrop`, `lin` | Ethernet queue-full events, TX errors, RX drops, and TX chains sent as a contiguous copy. |
 | `readymax`, `heapmin`, `daqstack` | Ready-queue high-water mark, minimum free heap, and DAQ task free stack (words). |
 
+## API documentation
+
+Everything under `Power-DAQ_cmake/app/` has Doxygen comments: each file, function, struct field,
+enum value and macro. Public functions are documented in their headers. Static helpers and
+file-scope variables are documented in the `.c` files. `Power-DAQ_cmake/Doxyfile` turns them into
+browsable HTML with a search box, a file tree, include graphs and cross-linked source.
+
+Install Doxygen and Graphviz (for the graphs), for example:
+
+```sh
+sudo pacman -S doxygen graphviz        # Arch
+sudo apt install doxygen graphviz      # Debian/Ubuntu
+brew install doxygen graphviz          # macOS
+```
+
+On Windows, use the installers from [doxygen.nl](https://www.doxygen.nl/download.html) and
+[graphviz.org](https://graphviz.org/download/), and make sure both are on `PATH`.
+
+Then, from `Power-DAQ_cmake/`:
+
+```sh
+doxygen Doxyfile
+xdg-open docs/html/index.html          # macOS: open, Windows: start
+```
+
+The output goes to `Power-DAQ_cmake/docs/`, which git ignores. Regenerate it after changing the code;
+it takes a few seconds. Without Graphviz, set `HAVE_DOT = NO` in the `Doxyfile`.
+
+Warnings go to `docs/doxygen-warnings.log` instead of the terminal. The code currently builds with
+none, so anything in that file comes from a recent change: usually a new function, field or
+parameter without a comment. When adding code, follow the existing style:
+
+```c
+/**
+ * @brief One-line summary.
+ *
+ * Optional detail: units, locking rules, what callers must do.
+ *
+ * @param offset_ns   What it is, with units.
+ * @param[out] status Filled in on success.
+ * @return What true/false or the value means.
+ */
+bool example(int64_t offset_ns, example_status_t *status);
+
+typedef struct {
+  uint32_t count;   /**< Trailing comments for struct fields and enum values */
+} example_t;
+```
+
+`PREDEFINED` in the `Doxyfile` stands in for the CMake definitions, so Doxygen sees a valid
+shield configuration in `node_config.h`. It also hides `__attribute__((...))` so aligned buffers
+parse correctly. Add to it if a new compile-time option makes Doxygen skip or misread code.
+
 ## Regenerating code with STM32CubeMX2
 
 `Power-DAQ.ioc2` is the STM32CubeMX2 project. Regenerating code overwrites `generated/`, so these
@@ -663,7 +722,8 @@ Power-DAQ_cmake/
 ├── stm32c5xx_drivers/         ST HAL/LL drivers
 ├── cmake/                     Toolchain, generated source lists, fw_version.cmake (build version)
 ├── CMakeLists.txt             Project files and build options
-└── CMakePresets.json          debug_GCC_NUCLEO-C5A3ZG preset
+├── CMakePresets.json          debug_GCC_NUCLEO-C5A3ZG preset
+└── Doxyfile                   API documentation config (output in docs/, not committed)
 ```
 
 ## Known limitations
