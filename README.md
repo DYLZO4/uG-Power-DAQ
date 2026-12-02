@@ -745,3 +745,8 @@ Power-DAQ_cmake/
   authentication or TLS, which is acceptable only on an isolated network.
 - **Loss is silent at QoS 0.** If the broker or historian can't keep up, data is dropped without
   the node knowing. The loss shows only in the historian's completeness measure and counters.
+
+## License
+
+Project code is licensed under the [MIT License](LICENSE). Bundled third-party components retain
+their respective licenses and copyright notices.
