@@ -1,7 +1,13 @@
-/* A block is only processed once all three ADC rings have completed it, and its ring slot is
+/**
+ * @file daq_task.c
+ * @brief Three-ADC capture, DMA ring handling, decimation into DAQ2 packets, and fault recovery.
+ *
+ * TIM1 triggers ADC1..3 once; they then scan continuously, each into a 4-block linked-list LPDMA
+ * ring. A block is only processed once all three ADC rings have completed it, and its ring slot is
  * checked before and after processing so data DMA has already overwritten is never published.
  * The DAQ task never waits on MQTT: with no free packet slot the block is dropped and shows up
- * as a gap in first_output_index. */
+ * as a gap in first_output_index.
+ */
 #include "daq_task.h"
 #include "daq_math.h"
 #include "stm32c5xx_hal.h"
@@ -21,50 +27,82 @@
 #include <string.h>
 #include <stdio.h>
 #include <math.h>
-#define RING_BLOCKS 4U
-/* A raw block completes every ~0.33/0.49 ms. The DMA interrupt checks for every fault it can see,
- * but if the interrupts stop altogether (lost IRQ, hung DMA, stopped ADC), nothing would;
- * so the task restarts capture after this long without a block. */
+#define RING_BLOCKS 4U   /**< DMA ring slots per ADC; a power of two */
+/**
+ * @brief Restart capture after this long without a block.
+ *
+ * A raw block completes every ~0.33/0.49 ms. The DMA interrupt checks for every fault it can see,
+ * but if the interrupts stop altogether (lost IRQ, hung DMA, stopped ADC), nothing would.
+ */
 #define DAQ_STALL_MS 100U
-#define DMA_ERRORS (DMA_CSR_DTEF | DMA_CSR_ULEF | DMA_CSR_USEF)
-/* LPDMA linked-list node, fields in hardware fetch order, padded to 32 bytes. The 512-byte
- * alignment keeps all nodes inside one 64 KiB CLBAR window. */
-typedef struct { uint32_t ctr1, ctr2, cbr1, csar, cdar, cllr, pad[2]; } dma_node_t;
+#define DMA_ERRORS (DMA_CSR_DTEF | DMA_CSR_ULEF | DMA_CSR_USEF)   /**< DMA status flags treated as faults */
+/**
+ * @brief LPDMA linked-list node, fields in hardware fetch order, padded to 32 bytes.
+ *
+ * The 512-byte alignment of #nodes keeps all nodes inside one 64 KiB CLBAR window.
+ */
+typedef struct {
+  uint32_t ctr1;    /**< Transfer register 1: data widths, increment */
+  uint32_t ctr2;    /**< Transfer register 2: request line, transfer event mode */
+  uint32_t cbr1;    /**< Block register 1: block size in bytes */
+  uint32_t csar;    /**< Source address: the ADC data register */
+  uint32_t cdar;    /**< Destination address: this node's #samples block */
+  uint32_t cllr;    /**< Link register: next node's address (low 16 bits) and update flags */
+  uint32_t pad[2];  /**< Pads the node to 32 bytes */
+} dma_node_t;
+/** @brief Linked-list nodes, one ring per ADC; each node fills one #samples block. */
 static dma_node_t nodes[3][RING_BLOCKS] __attribute__((aligned(512)));
+/** @brief Raw ADC results: per ADC, RING_BLOCKS blocks of DAQ_DMA_SCANS scans. */
 static uint32_t samples[3][RING_BLOCKS][DAQ_DMA_SCANS * DAQ_MAX_RANKS] __attribute__((aligned(32)));
-static ADC_TypeDef *const adc[3] = {ADC1, ADC2, ADC3};
-static DMA_Channel_TypeDef *const dma[3] = {LPDMA1_CH0, LPDMA1_CH1, LPDMA1_CH2};
-static const IRQn_Type dma_irq[3] = {LPDMA1_CH0_IRQn, LPDMA1_CH1_IRQn, LPDMA1_CH2_IRQn};
-static const uint32_t requests[3] = {0, 1, 79};   /* LPDMA request lines for ADC1/2/3 */
-static daq_packet_t packets[DAQ_POOL_SIZE];
-static QueueHandle_t free_queue, raw_queue, config_queue;
+static ADC_TypeDef *const adc[3] = {ADC1, ADC2, ADC3};   /**< ADC instances */
+static DMA_Channel_TypeDef *const dma[3] = {LPDMA1_CH0, LPDMA1_CH1, LPDMA1_CH2};   /**< DMA channel per ADC */
+static const IRQn_Type dma_irq[3] = {LPDMA1_CH0_IRQn, LPDMA1_CH1_IRQn, LPDMA1_CH2_IRQn};   /**< DMA IRQ per ADC */
+static const uint32_t requests[3] = {0, 1, 79};   /**< LPDMA request lines for ADC1/2/3 */
+static daq_packet_t packets[DAQ_POOL_SIZE];       /**< Packet pool storage */
+static QueueHandle_t free_queue;     /**< Free packets (daq_packet_t *) */
+static QueueHandle_t raw_queue;      /**< Sequence numbers of blocks all three ADCs have completed */
+static QueueHandle_t config_queue;   /**< Pending config request (length 1, overwritten) */
 QueueHandle_t g_daq_ready_queue;
-static TaskHandle_t processor;
-static volatile uint32_t completed[3], consumed, fault_pending;
-static daq_config_t active;
-static uint32_t config_epoch;
-static uint32_t timer_origin, start_uncertainty_ns;
-static float zero_sum[DAQ_CHANNELS], gain_sum[DAQ_CHANNELS];
-static unsigned scan_ranks, output_channels;
-static uint32_t rank_ticks, frame_ticks;
-static daq_decimator_t decimator;
-static daq_packet_t *building;
-static uint64_t next_output_index;
-static uint16_t skipped_frames;
-static uint64_t packet_sequence;
-static TickType_t last_block_tick;   /* when the task last processed a block, or capture started */
-/* Shield rev 1 CN7 pins: {port, pin, ADC channel, zero code, units per volt} in daq_signal_t order.
- * Gains come from node_config.h (per node, set by CMake). */
-#define SHIELD_V ((float)(NODE_VOLTAGE_SCALE))
-#define SHIELD_I ((float)(NODE_CURRENT_SCALE))
+static TaskHandle_t processor;       /**< The DAQ task, notified from the DMA ISRs */
+static volatile uint32_t completed[3];   /**< Blocks completed per ADC ring */
+static volatile uint32_t consumed;       /**< Blocks the task has processed */
+static volatile uint32_t fault_pending;  /**< A fault halted conversions; the task recovers */
+static daq_config_t active;          /**< Configuration of the running capture */
+static uint32_t config_epoch;        /**< +1 per capture start; daq_packet_t::config_epoch */
+static uint32_t timer_origin;        /**< TIM2 count at which TIM1 started (tick 0 of the capture) */
+static uint32_t start_uncertainty_ns;   /**< Uncertainty of timer_origin */
+static float zero_sum[DAQ_CHANNELS];    /**< Per channel, for daq_scaled_sum() */
+static float gain_sum[DAQ_CHANNELS];    /**< Per channel, for daq_scaled_sum() */
+static unsigned scan_ranks;          /**< Conversions per ADC scan */
+static unsigned output_channels;     /**< 6 or 8 */
+static uint32_t rank_ticks;          /**< Ticks between conversions */
+static uint32_t frame_ticks;         /**< Ticks per output frame */
+static daq_decimator_t decimator;    /**< Accumulator, carried across blocks */
+static daq_packet_t *building;       /**< Packet being filled, carried across blocks */
+static uint64_t next_output_index;   /**< Index of the next output frame */
+static uint16_t skipped_frames;      /**< Frames still to drop after a missing packet slot */
+static uint64_t packet_sequence;     /**< Next daq_packet_t::sequence */
+static TickType_t last_block_tick;   /**< When the task last processed a block, or capture started */
+/** @name Shield inputs
+ *  Shield rev 1 CN7 pins: {port, pin, ADC channel, zero code, units per volt} in daq_signal_t order.
+ *  Gains come from node_config.h (per node, set by CMake).
+ *  @{ */
+#define SHIELD_V ((float)(NODE_VOLTAGE_SCALE))   /**< Voltage gain, V per V */
+#define SHIELD_I ((float)(NODE_CURRENT_SCALE))   /**< Current gain, A per V */
+/** @brief Initialiser for daq_config_t::input. */
 #define SHIELD_INPUTS { \
   {GPIOC, 2, 10, 2048.0f, SHIELD_V}, {GPIOC, 3, 11, 2048.0f, SHIELD_V}, \
   {GPIOB, 0, 0, 2048.0f, SHIELD_V}, {GPIOC, 0, 8, 2048.0f, SHIELD_I}, \
   {GPIOH, 5, 13, 2048.0f, SHIELD_I}, {GPIOH, 4, 12, 2048.0f, SHIELD_I}, \
   {GPIOE, 13, 9, 2048.0f, SHIELD_V}, {GPIOA, 4, 4, 2048.0f, SHIELD_I} }
-/* Uncalibrated estimate of the trigger-to-sampling delay (~150 ns); measure it on the board.
- * Decimation is set by daq_pipeline_init() for ~30 kHz frames since it depends on DAQ_RAW_HZ. */
+/** @} */
+/**
+ * @brief Uncalibrated estimate of the trigger-to-sampling delay (~150 ns); measure it on the board.
+ *
+ * Decimation is set by daq_pipeline_init() for ~30 kHz frames since it depends on DAQ_RAW_HZ.
+ */
 #define DAQ_DEFAULT_APERTURE_TICKS ((int32_t)(150ULL * DAQ_TIMER_HZ / 1000000000ULL))
+/** @brief Template for daq_shield_config(). */
 static const daq_config_t shield_defaults = {
   .input = SHIELD_INPUTS, .neutral_mode = DAQ_NEUTRAL_DISABLED,
   .decimation = 1, .frames_per_packet = 64, .reference_volts = 3.3f,
@@ -88,8 +126,16 @@ void daq_shield_config(daq_config_t *config, daq_neutral_mode_t mode)
   *config = shield_defaults; config->neutral_mode = mode;
   config->decimation = daq_decimation_for_rate(30000, mode);
 }
-/* Port/pin/channel combinations for the shield pins on each ADC (DS15137):
- * ADC1 PC0/PC2/PC3/PA4, ADC2 PC0/PC2/PC3/PH4/PH5/PB0, ADC3 PH4/PH5/PB0/PE13. */
+/**
+ * @brief Whether an input's port/pin/channel combination exists on an ADC.
+ *
+ * Shield pins on each ADC (DS15137): ADC1 PC0/PC2/PC3/PA4, ADC2 PC0/PC2/PC3/PH4/PH5/PB0,
+ * ADC3 PH4/PH5/PB0/PE13.
+ *
+ * @param p        Input to check.
+ * @param instance ADC, 0..2.
+ * @return True if valid.
+ */
 static bool valid_pin(const daq_input_t *p, unsigned instance)
 {
   if (p->port == GPIOC && (instance == 0 || instance == 1))
@@ -102,6 +148,11 @@ static bool valid_pin(const daq_input_t *p, unsigned instance)
   return (instance == 0 && p->port == GPIOA && p->pin == 4 && p->channel == 4) ||
          (instance == 2 && p->port == GPIOE && p->pin == 13 && p->channel == 9);
 }
+/**
+ * @brief Checks a configuration's ranges, pins and that no pin is used twice.
+ * @param c Configuration; may be NULL.
+ * @return True if it can be applied.
+ */
 static bool valid_config(const daq_config_t *c)
 {
   if (!c || c->neutral_mode < DAQ_NEUTRAL_DISABLED || c->neutral_mode > DAQ_NEUTRAL_MCU ||
@@ -142,7 +193,13 @@ void daq_packet_release(daq_packet_t *p)
 {
   BaseType_t ok = xQueueSend(free_queue, &p, 0); configASSERT(ok == pdPASS);
 }
-/* Waits for mask to be set/clear; gives up after 10 ms (or 100000 polls if DWT isn't running) */
+/**
+ * @brief Waits for @p mask to be set/clear; gives up after 10 ms (or 100000 polls if DWT isn't running).
+ * @param reg  Register to poll.
+ * @param mask Bits to watch.
+ * @param set  True to wait for any of them set, false for all clear.
+ * @return False on timeout.
+ */
 static bool wait_bits(volatile uint32_t *reg, uint32_t mask, bool set)
 {
   uint32_t start = DWT->CYCCNT;
@@ -152,7 +209,7 @@ static bool wait_bits(volatile uint32_t *reg, uint32_t mask, bool set)
   }
   return false;
 }
-/* Continuous ADCs must be stopped explicitly; stopping TIM1 only removes the initial trigger. */
+/** @brief Stops TIM1 and the ADCs. Continuous ADCs must be stopped explicitly; stopping TIM1 only removes the initial trigger. */
 static void halt_conversions(void)
 {
   TIM1->CR1 &= ~TIM_CR1_CEN;
@@ -160,7 +217,10 @@ static void halt_conversions(void)
     if ((adc[i]->CR & (ADC_CR_ADSTART | ADC_CR_ADSTP)) == ADC_CR_ADSTART)
       LL_ADC_REG_StopConversion(adc[i]);
 }
-/* Stops ADCs and DMA. False if any of them didn't confirm. */
+/**
+ * @brief Stops ADCs, TIM2 and DMA, releases the packet being built and flushes the raw queue.
+ * @return False if any ADC or DMA channel didn't confirm the stop.
+ */
 static bool stop_capture(void)
 {
   halt_conversions(); TIM2->CR1 &= ~TIM_CR1_CEN;
@@ -179,15 +239,23 @@ static bool stop_capture(void)
   xQueueReset(raw_queue);
   return stopped;
 }
-/* From the DMA ISR: stop conversions now, let the DAQ task do the recovery */
+/**
+ * @brief From the DMA ISR: stops conversions now and lets the DAQ task do the recovery.
+ * @param code Value for daq_stats_t::fault.
+ */
 static void fault_isr(uint32_t code)
 {
   halt_conversions(); g_daq_stats.fault = code; fault_pending = 1;
   BaseType_t wake = pdFALSE; vTaskNotifyGiveFromISR(processor, &wake); portYIELD_FROM_ISR(wake);
 }
-/* One ADC ring finished a block; once all three have, queue it for processing. Faults out if
- * the interrupt was so late a completion may have been missed, or if DMA is about to overwrite
- * a block the task hasn't consumed. */
+/**
+ * @brief DMA interrupt body: one ADC ring finished a block; once all three have, queue it for processing.
+ *
+ * Faults out on a DMA error, if the interrupt was so late a completion may have been missed, or if
+ * DMA is about to overwrite a block the task hasn't consumed.
+ *
+ * @param ch ADC/DMA channel, 0..2.
+ */
 static void dma_handler(unsigned ch)
 {
   uint32_t status = dma[ch]->CSR; dma[ch]->CFCR = status & 0x3F00U;
@@ -211,11 +279,20 @@ static void dma_handler(unsigned ch)
     vTaskNotifyGiveFromISR(processor, &wake); portYIELD_FROM_ISR(wake);
   }
 }
+/** @brief LPDMA1 channel 0 (ADC1) interrupt. */
 void LPDMA1_CH0_IRQHandler(void) { dma_handler(0); }
+/** @brief LPDMA1 channel 1 (ADC2) interrupt. */
 void LPDMA1_CH1_IRQHandler(void) { dma_handler(1); }
+/** @brief LPDMA1 channel 2 (ADC3) interrupt. */
 void LPDMA1_CH2_IRQHandler(void) { dma_handler(2); }
-/* Configures ADCs, DMA rings and timers, starts them, and records TIM1's start phase on TIM2.
- * On failure the caller must stop_capture() to undo a partial setup. */
+/**
+ * @brief Configures ADCs, DMA rings and timers, starts them, and records TIM1's start phase on TIM2.
+ *
+ * On failure the caller must stop_capture() to undo a partial setup.
+ *
+ * @param c Configuration to start with.
+ * @return False if the config is invalid, HCLK isn't DAQ_TIMER_HZ, or the hardware didn't respond.
+ */
 static bool start_capture(const daq_config_t *c)
 {
   /* All tick arithmetic (and TIM2->PTP mapping) assumes HCLK == DAQ_TIMER_HZ */
@@ -316,8 +393,15 @@ static bool start_capture(const daq_config_t *c)
   last_block_tick = xTaskGetTickCount();
   g_daq_stats.running = 1; return true;
 }
-/* Stop, then start with config. On failure capture stays stopped with fault 4 (start failed)
- * or 7 (stop unconfirmed: the DMA nodes aren't rewritten while hardware might still use them). */
+/**
+ * @brief Stops, then starts with @p config.
+ *
+ * On failure capture stays stopped with fault 4 (start failed) or 7 (stop unconfirmed: the DMA
+ * nodes aren't rewritten while hardware might still use them).
+ *
+ * @param config Configuration to start with.
+ * @return True if capture is running.
+ */
 static bool apply_capture(const daq_config_t *config)
 {
   bool stopped = stop_capture();
@@ -332,19 +416,30 @@ static bool apply_capture(const daq_config_t *config)
   g_daq_stats.fault = stopped ? 4U : 7U;
   return false;
 }
-/* False if DMA may already have started overwriting block seq's ring slot, or capture faulted */
+/**
+ * @brief Whether block @p seq's ring slot is still safe to read.
+ * @param seq Block sequence number.
+ * @return False if DMA may already have started overwriting it, or capture faulted.
+ */
 static bool block_owned(uint32_t seq)
 {
   for (unsigned i = 0; i < 3; ++i)
     if (completed[i] - seq >= RING_BLOCKS || (adc[i]->ISR & ADC_ISR_OVR)) return false;
   return g_daq_stats.running && !fault_pending;
 }
+/** @brief Halts capture with an overrun fault (2) after the task fell behind the DMA ring. */
 static void processing_overrun(void)
 {
   ++g_daq_stats.overruns; halt_conversions();
   g_daq_stats.fault = 2; fault_pending = 1;
 }
-/* Timestamp at publication so TIME_VALID covers every raw sample contributing to the packet. */
+/**
+ * @brief Fills in a full packet's header: timestamps, layout and flags.
+ *
+ * Timestamped at publication so TIME_VALID covers every raw sample contributing to the packet.
+ *
+ * @param p Packet with all frames written.
+ */
 static void finish_packet(daq_packet_t *p)
 {
   bool subtract_neutral = active.neutral_mode == DAQ_NEUTRAL_MCU;
@@ -390,8 +485,14 @@ static void finish_packet(daq_packet_t *p)
   if (ptp_slave_announce_info().ptp_timescale) p->flags |= DAQ_FLAG_PTP_TIMESCALE;
   if (!time_ok) ++g_daq_stats.timestamp_invalid;
 }
-/* Reduce complete raw scans, carrying both the accumulator and a partial output packet across
- * DMA blocks. Stage completed packets until ownership of the entire source block is confirmed. */
+/**
+ * @brief Reduces one DMA block of raw scans into output frames and publishes completed packets.
+ *
+ * Carries both the accumulator and a partial output packet across DMA blocks. Completed packets
+ * are staged until ownership of the entire source block is confirmed.
+ *
+ * @param seq Block sequence number from the raw queue.
+ */
 static void process_block(uint32_t seq)
 {
   uint32_t start = DWT->CYCCNT;
@@ -439,8 +540,10 @@ static void process_block(uint32_t seq)
   ++g_daq_stats.blocks; uint32_t elapsed = DWT->CYCCNT - start;
   if (elapsed > g_daq_stats.max_processing_cycles) g_daq_stats.max_processing_cycles = elapsed;
 }
-/* A new config request wins over fault recovery. After a DMA/overrun fault, capture restarts
- * after 10 ms; if stop or start fails it stays off until the next config request. */
+/*
+ * A new config request wins over fault recovery. After a DMA/overrun fault, capture restarts
+ * after 10 ms; if stop or start fails it stays off until the next config request.
+ */
 void daq_task_run(void *arg)
 {
   (void)arg; processor = xTaskGetCurrentTaskHandle();
