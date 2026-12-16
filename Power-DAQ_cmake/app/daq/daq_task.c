@@ -39,7 +39,13 @@
 /**
  * @brief LPDMA linked-list node, fields in hardware fetch order, padded to 32 bytes.
  *
- * The 512-byte alignment of #nodes keeps all nodes inside one 64 KiB CLBAR window.
+ * LPDMA forms each next-node address from the upper 16 bits in CLBAR and the lower
+ * 16 bits in the node's link field, so all linked nodes must share one 64 KiB region.
+ * The #nodes array occupies 384 bytes (3 ADCs x 4 nodes x 32 bytes). Aligning its
+ * start to 512 bytes prevents it from crossing a 64 KiB boundary, since 512 divides into
+ * 65536 exactly, and the array fits within one 512-byte slot. NOTE: This logic would no longer 
+ * apply if the node size or count changes. This hardware restriction to not cross a 64 KiB boundary
+ * applies only to nodes, not sample buffers.
  */
 typedef struct {
   uint32_t ctr1;    /**< Transfer register 1: data widths, increment */
